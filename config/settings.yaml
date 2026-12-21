@@ -1,0 +1,100 @@
+# ─────────────────────────────────────────────────────────────
+# voicework 行为配置（不含任何密钥；密钥放 .env）
+# ─────────────────────────────────────────────────────────────
+
+asr:
+  provider: volcano                # volcano | mimo(已弃用) | whisper_local
+  endpoint: ${VOLC_ASR_ENDPOINT}   # wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async
+  resource_id: ${VOLC_ASR_RESOURCE_ID}
+  api_key: ${VOLC_ASR_API_KEY}
+  # 判停与返回策略（火山 2.0 参数，经验值见 docs）
+  enable_nonstream: true           # 二遍识别：句末用非流式重识别，准确率显著提升
+  end_window_size: 600             # 静音判停阈值(ms)，[300,5000]，推荐800-1000；命令场景可压到500-600
+  result_type: single              # single：只返回当前分句；配合 definite 做「草稿/定稿」
+  show_utterances: true            # 必须 true 才返回 definite
+  enable_accelerate_text: true     # 首字加速
+  accelerate_score: 5
+  force_to_speech_time: 1000       # 规避开头静音误判停
+  sample_rate: 16000
+  bits: 16
+  channel: 1
+  packet_ms: 200                   # 每包音频时长，bigmodel_async 建议 200ms
+
+llm:
+  provider: deepseek
+  base_url: ${DEEPSEEK_BASE_URL}
+  api_key: ${DEEPSEEK_API_KEY}
+  model: ${DEEPSEEK_MODEL}
+  temperature: 0.1
+  max_tokens: 1024
+  thinking: disabled               # 语音场景必须关思考
+
+vlm:
+  provider: dashscope
+  base_url: ${DASHSCOPE_BASE_URL}
+  api_key: ${DASHSCOPE_API_KEY}
+  model: ${VLM_MODEL}              # 备选 gui-plus（界面交互专用模型，bench 时对比）
+  alt_models: [qwen3-vl-plus, gui-plus]
+  detail: high
+  high_resolution: true            # vl_high_resolution_images，开启后分辨率上限大幅提高
+  crop_size: [640, 440]            # 可选：局部裁切区域（否则整屏直传）
+  upscale_to: 1280                 # 裁切后放大到该宽度（仅裁切模式生效）
+  max_side: 1920                   # 整屏直传时单边上限
+  jpeg_quality: 80
+  timeout_s: 45
+
+tts:
+  provider: mimo                   # mimo | edge(免费兜底)
+  base_url: ${MIMO_BASE_URL}
+  api_key: ${MIMO_API_KEY}
+  model: ${MIMO_TTS_MODEL}
+  voice: ""                        # 留空用默认音色
+  stream: true
+  enabled: true                    # 是否语音播报回复
+  sample_rate: 24000               # 流式 PCM 采样率（MiMo 流式返回裸 PCM16）
+
+capture:
+  monitor: 0                       # mss 显示器序号，0 为主屏
+  jpeg_quality: 80
+  max_side: 1920
+
+# 语音热键
+hotkey:
+  speak: Ctrl+Alt+Space            # 全局热键：按下开始聆听
+
+# 界面行为
+ui:
+  close_to_tray: true              # 关闭主窗口时隐藏到托盘（false = 关闭即退出程序）
+  show_on_start: true              # 启动时打开主窗口（false = 只留托盘，点托盘再打开）
+  start_page: workbench            # 启动页：workbench | chat | agents | settings | about
+
+# Agent 接入（让 Claude Code / opencode / Cursor 等通过 MCP 调用 voicework）
+agents:
+  auto_probe: true                 # 首次启动自动探测本机 agent 并弹确认
+  mcp_server_name: voicework       # 写入各 agent 的 MCP server 名称
+
+# opencode 桥接（让 opencode 当 voicework 的手）
+opencode:
+  base_url: http://127.0.0.1:28894 # 本机 opencode 后台服务地址
+  password_file: ""                # 留空 = %USERPROFILE%\.config\opencode\service.json
+  workdir: C:\Users\Administrator  # opencode 会话的工作目录
+  idle_timeout_s: 300              # 空闲超过该秒数后旧会话作废，下次新建
+
+# Agent 编排工作台（详见 docs/voicework-workbench.md）
+workbench:
+  default_agent: opencode          # 新建任务默认 Agent（agents.registry 的 key）
+  max_parallel: 2                  # 同时运行的 worker 上限
+  branch_prefix: voicework/        # worktree 分支前缀
+  worktree_root: ""                # 留空 = DATA_DIR/worktrees
+  auto_create_worktree: true       # 非 git 仓库自动降级为不建 worktree
+  default_cwd: ""                  # 新建工作区时预填目录（留空 = 用户主目录）
+  cli_timeout_s: 600               # CLI 后端单次任务超时秒数（超时会终止子进程并标记失败）
+  cli_profiles: {}                 # 可选：覆写/新增 CLI 后端命令模板，支持：
+  #   command / args_template（占位 {prompt}、{model_args}）
+  #   model_args_template: ["--model", "{model}"]   # 模型非空时展开 {model_args}
+  #   models: ["model-a", {"value": "model-b", "label": "显示名"}]  # 模型下拉候选项
+  #   env / parser(plain|stream-json) / terminal_only
+
+safety:
+  confirm_timeout_s: 8             # 等待语音确认的超时，超时默认取消
+  max_retries: 3                   # 视觉动作失败后的最大重试

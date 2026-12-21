@@ -1,0 +1,48 @@
+[project]
+name = "voicework"
+version = "0.1.0"
+description = "本地语音助手 + 多 Agent 编排工作台（云端模型 + 本机 opencode / CLI Agent）"
+requires-python = ">=3.11"
+dependencies = [
+    "openai>=1.60",
+    "python-dotenv>=1.0",
+    "pyyaml>=6.0",
+    "mss>=9.0",
+    "pillow>=10.3",
+    "pydantic>=2.7",
+    "websockets>=13.0",
+    "numpy>=1.26",
+    "tqdm>=4.66",
+    "pyside6>=6.12.1",
+    "sounddevice>=0.5.6",
+    "keyboard>=0.13.5",
+    "packaging>=26.4",
+]
+
+[project.optional-dependencies]
+# 语音层（P0-A 才装）
+voice = [
+    "pipecat-ai[local,silero]>=0.0.60",
+    "openwakeword>=0.6",
+    "edge-tts>=6.1",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[[tool.uv.index]]
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22.3",
+]

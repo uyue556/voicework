@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>voicework — 印刷口播</title>
+<style>
+  :root {
+    --paper: #F2EFE9;
+    --ink: #111;
+    --ink-2: #4A4A4A;
+    --ink-3: #6B6B6B;
+    --red: #B4261B;
+    --rule: #111;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--paper); color: var(--ink);
+    font-family: "Inter", "Segoe UI Variable", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    font-size: 14px; line-height: 1.5; overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace; }
+  .serif { font-family: "Noto Serif SC", "Source Han Serif SC", "SimSun", serif; }
+
+  .page { height: 100vh; display: grid; grid-template-columns: 280px 1fr; }
+
+  /* 左栏：报刊栏目列 */
+  .side { border-right: 1px solid var(--rule); padding: 0 22px; display: flex; flex-direction: column; }
+  .masthead { padding: 26px 0 18px; border-bottom: 2px solid var(--rule); }
+  .masthead h1 { font-size: 30px; font-weight: 800; letter-spacing: -.03em; line-height: 1; white-space: nowrap; }
+  .masthead h1 .tagline { font-size: 15px; letter-spacing: .02em; color: var(--red); font-weight: 600; margin-left: .16em; }
+  .masthead .tag { font-size: 12px; letter-spacing: .18em; color: var(--ink-3); margin-top: 8px; text-transform: uppercase; }
+  .side .sec { padding: 18px 0; border-bottom: 1px solid var(--rule); }
+  .side .lbl { font-size: 12px; letter-spacing: .14em; color: var(--ink-3); margin-bottom: 8px; }
+  .side .item { font-size: 13px; padding: 5px 0; display: flex; justify-content: space-between; color: var(--ink-2); }
+  .side .item.on { color: var(--ink); font-weight: 700; }
+  .side .item .age { font-size: 12px; color: var(--ink-3); }
+  .side .nav a { display: block; text-decoration: none; color: var(--ink-2); padding: 6px 0; font-size: 13px; }
+  .side .nav a.on { color: var(--ink); font-weight: 700; }
+  .side .nav a:before { content: "→ "; color: var(--ink-3); font-weight: 400; }
+  .side .nav a.on:before { content: "■ "; color: var(--red); }
+  .side .grow { flex: 1; }
+  .status { padding: 16px 0 20px; font-size: 12px; color: var(--ink-3); display: flex; flex-direction: column; gap: 4px; }
+  .status .row { display: flex; align-items: center; gap: 6px; }
+  .status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--red); }
+  .status .dot.off { background: transparent; border: 1px solid var(--ink-3); }
+
+  /* 主内容：字号就是音量 */
+  .main { display: flex; flex-direction: column; overflow: hidden; }
+  .hero { padding: 28px 0 0; border-bottom: 2px solid var(--rule); margin: 0 34px; }
+  .hero .lead { font-size: 14px; letter-spacing: .06em; color: var(--ink-3); margin-bottom: 6px; }
+  .hero h2 { font-size: 88px; line-height: .98; font-weight: 800; letter-spacing: -.04em; padding-bottom: 14px; }
+  .hero h2 .caret { display: inline-block; width: .34em; height: .92em; background: var(--red); vertical-align: -.06em; margin-left: .06em; animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .hero .byline { display: flex; gap: 12px; align-items: center; padding: 0 0 14px; font-size: 13px; color: var(--ink-2); }
+  .hero .byline b { color: var(--red); font-weight: 700; }
+
+  .cols { flex: 1; display: grid; grid-template-columns: 1.5fr 1fr .9fr; gap: 0; margin: 0 34px; min-height: 0; }
+  .col { padding: 16px 0 14px; border-right: 1px solid var(--rule); padding-right: 16px; overflow-y: auto; }
+  .col + .col { padding-left: 16px; }
+  .col:last-child { border-right: 0; padding-right: 0; }
+  .cols .lbl { font-size: 12px; letter-spacing: .14em; color: var(--ink-3); margin-bottom: 10px; }
+
+  .said { font-size: 19px; font-weight: 700; margin: 8px 0 6px; }
+  .said:first-child { font-size: 28px; letter-spacing: -.02em; }
+  .when { font-size: 12px; color: var(--ink-3); }
+  .psn { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--rule); }
+  .psn p { font-size: 14px; color: var(--ink-2); }
+  .psn .q { font-size: 12px; color: var(--ink-3); margin-bottom: 4px; }
+  .psn .next { font-size: 13px; color: var(--ink-2); }
+  .psn .next b { display: block; font-size: 14px; color: var(--ink); margin-bottom: 2px; }
+
+  .tl { display: flex; flex-direction: column; gap: 12px; }
+  .tl .row { display: flex; gap: 8px; align-items: baseline; font-size: 14px; color: var(--ink-2); }
+  .tl .row .m { color: var(--red); font-weight: 700; }
+  .tl .note { font-size: 13px; color: var(--ink-3); margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--rule); }
+
+  .kv { display: flex; flex-direction: column; gap: 10px; font-size: 13px; color: var(--ink-2); }
+  .kv .k { font-size: 12px; letter-spacing: .1em; color: var(--ink-3); }
+  .kv .v { word-break: break-all; font-size: 14px; }
+  .kv .big { font-size: 26px; font-weight: 800; color: var(--ink); letter-spacing: -.02em; }
+
+  .bar { flex: 0 0 auto; margin: 0 34px; border-top: 2px solid var(--rule); display: flex; align-items: center; gap: 14px; padding: 12px 0 20px; }
+  .bar .prompt { font-size: 18px; font-weight: 800; color: var(--red); }
+  .bar input { flex: 1; background: transparent; border: 0; outline: 0; font-size: 15px; color: var(--ink); font-family: inherit; border-bottom: 1px solid var(--rule); padding: 4px 2px; }
+  .bar input::placeholder { color: var(--ink-3); }
+  .bar .go { font-size: 12px; font-weight: 700; border: 1px solid var(--rule); padding: 6px 14px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <aside class="side">
+    <div class="masthead">
+      <h1>desk<span class="tagline">voice</span></h1>
+      <div class="tag">本地语音 · 桌面操控</div>
+    </div>
+
+    <div class="sec nav">
+      <div class="lbl">栏目</div>
+      <a class="on" href="#">对话</a>
+      <a href="#">设置</a>
+      <a href="#">关于</a>
+    </div>
+
+    <div class="sec">
+      <div class="lbl">线程 · 最近</div>
+      <div class="item on"><span>帮我整理桌面</span><span class="age">19:07</span></div>
+      <div class="item"><span>你好</span><span class="age">19:07</span></div>
+    </div>
+
+    <div class="grow"></div>
+
+    <div class="status">
+      <div class="row"><span class="dot"></span>opencode 在线</div>
+      <div class="row"><span class="dot"></span>热键已注册</div>
+      <div class="row"><span class="dot off"></span>模型 4/4 待确认</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="hero">
+      <div class="lead">DAILY TRANSCRIPT · 12月18日 · 语音模式</div>
+      <h2>你好<span class="caret"></span></h2>
+      <div class="byline"><b>VOICEWORK</b> <span>对你说</span> <span>·</span> <span class="mono">19:07</span> <span>·</span> <span style="color:var(--ink-3)">⌁ 正在听</span></div>
+    </div>
+
+    <div class="cols">
+      <section class="col">
+        <div class="lbl">声波日志</div>
+        <div class="said">帮我整理桌面</div>
+        <div class="when">19:07 · 你说</div>
+        <div class="psn">
+          <div class="q">工具 · 2</div>
+          <p>ls -la ~/Desktop，mkdir 图片 文档</p>
+        </div>
+        <div class="psn">
+          <div class="q">voicework 回</div>
+          <p>已整理完毕，桌面上的文件按类型分好了。</p>
+        </div>
+        <div class="psn">
+          <div class="q">19:07</div>
+          <div class="next"><b>你好</b>你好呀，有什么可以帮你？</div>
+        </div>
+      </section>
+
+      <section class="col">
+        <div class="lbl">执行 · 一条不落</div>
+        <div class="tl">
+          <div class="row"><span class="m">✓</span><span>ls -la ~/Desktop</span></div>
+          <div class="row"><span class="m">✓</span><span>mkdir 图片 文档</span></div>
+        </div>
+        <div class="note">2 个工具 · 0 失败 · 全部在 C:\Users\Administrator 下执行</div>
+      </section>
+
+      <section class="col">
+        <div class="lbl">审阅</div>
+        <div class="kv">
+          <div><div class="k">会话</div><div class="v mono">ses_abc123</div></div>
+          <div><div class="k">状态</div><div class="v">已完成</div></div>
+          <div><div class="k">耗时</div><div class="big">2.1<span style="font-size:12px;font-weight:400;color:var(--ink-3)"> 秒</span></div></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="bar">
+      <span class="prompt">›</span>
+      <input placeholder="输入指令，或按 Ctrl+Alt+Space 说话…">
+      <span class="go">发送</span>
+    </div>
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,750 @@
+"""语音会话运行时：按住热键录一句 → ASR → LLM → TTS 播报（可打断）。
+
+与 GUI 完全解耦：通过 EventBus 发事件；上层（HUD）订阅即可。
+"""
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+
+from ..asr.volcano import AsrResult, VolcanoASR, build_request
+from ..audio.mic import BLOCK_FRAMES, SAMPLE_RATE, MicRecorder
+from ..audio.player import Player
+from ..settings import Settings
+from . import events as ev
+from .events import Event, EventBus
+
+# 语音确认词表：命中则直接答复当前权限请求
+_CONFIRM_YES = ("确认", "确定", "可以", "好的", "好", "执行", "是的", "是", "同意", "允许", "行", "没问题", "干吧")
+_CONFIRM_NO = ("取消", "不", "别", "不要", "算了", "拒绝", "不行", "停", "不用", "不执行")
+
+
+def _confirm_word_verdict(text: str) -> bool | None:
+    """把一句话判成「批准 / 拒绝 / 不是确认」。"""
+    t = text.strip()
+    if not t:
+        return None
+    # 先判否定（「不可以」里也有「可以」，必须先看否定词）
+    if any(w in t for w in _CONFIRM_NO):
+        return False
+    if any(w in t for w in _CONFIRM_YES):
+        return True
+    return None
+
+
+class AgentRuntime:
+    """一次「按热键说话 → 识别 → 思考 → 播报」的生命周期；支持取消（Esc）。"""
+
+    def __init__(self, settings: Settings, bus: EventBus):
+        self._s = settings
+        self._bus = bus
+        self._mic = MicRecorder(sample_rate=SAMPLE_RATE, block_frames=BLOCK_FRAMES)
+        self._player = Player()
+        self._session: VolcanoASR | None = None
+        self._cancel = threading.Event()
+        self._final_text: str = ""
+        # opencode 桥接（延迟初始化：只有真正执行任务时才连）
+        self._opencode_client = None
+        self._opencode_sessions = None
+        self._opencode_runner = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        # 当前待答复的权限请求 id（HUD/语音确认入口用）
+        self._current_permission_id: str | None = None
+        # 当前轮的记录（结束时写入历史）
+        self._cur_user: str = ""
+        self._cur_tools: list[dict] = []
+        self._cur_assistant: list[str] = []
+        self._history = None
+        self._session_id: str = ""
+        # 对话线程：同一 thread_id 的轮次互相有上下文；可从历史记录跳回继续
+        self._thread_id: str = ""
+        self._round_thread_id: str = ""
+        self._chat_history: list[dict[str, str]] = []
+        self._resume_session_id: str = ""
+        # 轮次回撤：epoch 使在途旧轮次失效；锁保护历史写入与截断的临界区
+        self._record_epoch: int = 0
+        self._round_epoch: int = 0
+        self._record_lock = threading.RLock()
+        # 播报串行锁（opencode 多句 on_sentence 并发调用 _speak 时按顺序播）
+        self._speak_lock: asyncio.Lock | None = None
+        self._speak_lock_loop: asyncio.AbstractEventLoop | None = None
+        # 是否有一轮对话/任务在执行（含语音聆听、打字回复、改派重做），防止并发改派
+        self._busy: bool = False
+
+    # ── 外部 ────────────────────────────────────────────────────
+    def set_level_callback(self, cb) -> None:
+        self._mic.set_level_callback(cb)
+
+    def _get_history(self):
+        """延迟加载历史存储（data/history.jsonl）。"""
+        if self._history is None:
+            from ..history import HistoryStore
+            from ..settings import DATA_DIR
+
+            self._history = HistoryStore(DATA_DIR / "history.jsonl")
+        return self._history
+
+    def _ensure_thread_id(self) -> str:
+        if not self._thread_id:
+            import uuid
+
+            self._thread_id = uuid.uuid4().hex[:12]
+        return self._thread_id
+
+    def _sync_opencode_session(self, session_id: str) -> None:
+        """让 opencode SessionManager 与当前对话的 session_id 对齐。"""
+        sessions = self._opencode_sessions
+        if sessions is None:
+            return
+        try:
+            if session_id:
+                sessions.resume(session_id)
+            else:
+                sessions.forget()
+        except Exception:
+            pass
+
+    def switch_conversation(self, conversation_id: str) -> dict:
+        """切换到指定历史会话：恢复整段 LLM 上下文与 opencode 会话。"""
+        cid = (conversation_id or "").strip()
+        entries = self._get_history().messages(cid) if cid else []
+        if not entries:
+            return {"ok": False, "error": "会话不存在或已删除"}
+        chat: list[dict[str, str]] = []
+        for e in entries:
+            u = e.user.strip()
+            a = e.assistant.strip()
+            if u:
+                chat.append({"role": "user", "content": u})
+            if a:
+                chat.append({"role": "assistant", "content": a})
+        self._chat_history = chat[-20:]
+        self._thread_id = cid
+        sid = next((e.session_id.strip() for e in reversed(entries) if e.session_id.strip()), "")
+        self._resume_session_id = sid
+        self._sync_opencode_session(sid)
+        return {"ok": True, "thread_id": cid, "session_id": sid, "turns": len(entries)}
+
+    def resume_conversation(self, ts: float, thread_hint: str = "") -> dict:
+        """从历史记录跳回某段对话：恢复 LLM 上下文与 opencode 会话。"""
+        import uuid
+
+        entries = self._get_history().load()
+        target = next((e for e in entries if abs(e.ts - float(ts)) < 1e-3), None)
+        if target is None:
+            return {"ok": False, "error": "记录不存在"}
+        key = target.thread_key()
+        prefix = [e for e in entries if e.thread_key() == key and e.ts <= target.ts + 1e-3]
+        chat: list[dict[str, str]] = []
+        for e in prefix:
+            u = e.user.strip()
+            a = e.assistant.strip()
+            if u:
+                chat.append({"role": "user", "content": u})
+            if a:
+                chat.append({"role": "assistant", "content": a})
+        self._chat_history = chat[-20:]
+        self._thread_id = target.thread_id.strip() or uuid.uuid4().hex[:12]
+        sid = next((e.session_id.strip() for e in reversed(prefix) if e.session_id.strip()), "")
+        self._resume_session_id = sid
+        self._sync_opencode_session(sid)
+        return {
+            "ok": True,
+            "thread_id": self._thread_id,
+            "session_id": sid,
+            "turns": len(prefix),
+            "entry": target.to_dict(),
+        }
+
+    def start_new_conversation(self) -> None:
+        """开始新对话：清空上下文与 opencode 会话沿用状态。"""
+        import uuid
+
+        self._thread_id = uuid.uuid4().hex[:12]
+        self._round_thread_id = ""
+        self._chat_history = []
+        self._resume_session_id = ""
+        self._sync_opencode_session("")
+
+    def _record_round(self, user_text: str) -> None:
+        """把当前轮写入历史（用户文本 + 工具时间线 + 助手回复）。"""
+        if not user_text:
+            return
+        if getattr(self, "_round_epoch", 0) != getattr(self, "_record_epoch", 0):
+            return  # 本轮已被回撤/作废
+        lock = getattr(self, "_record_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._record_lock = lock
+        with lock:
+            if self._round_epoch != self._record_epoch:
+                return
+            try:
+                from ..history import new_entry
+
+                entry = new_entry(
+                    user_text,
+                    assistant="".join(self._cur_assistant).strip(),
+                    tools=list(self._cur_tools),
+                    session_id=self._session_id,
+                    thread_id=self._round_thread_id or self._ensure_thread_id(),
+                )
+                self._get_history().append(entry)
+                self._bus.emit(Event(ev.EVT_HISTORY_SAVED, {"entry": entry.to_dict()}))
+            except Exception:
+                pass
+
+    def _reset_round(self, user_text: str = "") -> None:
+        self._cur_user = user_text
+        self._cur_tools = []
+        self._cur_assistant = []
+        self._round_epoch = getattr(self, "_record_epoch", 0)
+        # 记录本轮所属会话；中途切换会话也不会把结果写错地方
+        self._round_thread_id = self._ensure_thread_id()
+
+    def _chat_context_from_entries(self, entries) -> list[dict[str, str]]:
+        chat: list[dict[str, str]] = []
+        for e in entries:
+            u = e.user.strip()
+            a = e.assistant.strip()
+            if u:
+                chat.append({"role": "user", "content": u})
+            if a:
+                chat.append({"role": "assistant", "content": a})
+        return chat[-20:]
+
+    def retract_turn(self, thread_id: str, ts: float) -> dict:
+        """回撤指定会话中 ts 对应的那一轮及之后所有轮次。
+
+        - 先取消当前聆听/播报/opencode 打断，并递增 epoch 让在途旧轮不再落盘；
+        - 截断历史（history.jsonl）；
+        - 若回撤的是当前活动会话：用剩余历史重建 LLM 上下文，并清空 opencode 会话（下次新会话）；
+        - 返回被回撤的用户文本，供 UI 放回输入框。
+        """
+        cid = (thread_id or "").strip()
+        if not cid:
+            return {"ok": False, "error": "会话不存在"}
+        self._record_epoch = getattr(self, "_record_epoch", 0) + 1
+        try:
+            self.cancel()
+        except Exception:  # noqa: BLE001
+            pass
+        self._current_permission_id = None
+        lock = getattr(self, "_record_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            self._record_lock = lock
+        with lock:
+            store = self._get_history()
+            removed = store.truncate_from(cid, float(ts))
+            if not removed:
+                return {"ok": False, "error": "记录不存在或已被删除"}
+            text = removed[0].user
+            remaining = store.messages(cid)
+            if (getattr(self, "_thread_id", "") or "") == cid:
+                if remaining:
+                    self._chat_history = self._chat_context_from_entries(remaining)
+                    self._thread_id = cid
+                    self._round_thread_id = cid
+                else:
+                    self._chat_history = []
+                    self._thread_id = ""
+                    self._round_thread_id = ""
+                self._resume_session_id = ""
+                self._session_id = ""
+                self._sync_opencode_session("")
+            return {
+                "ok": True,
+                "text": text,
+                "removed": len(removed),
+                "remaining": len(remaining),
+                "thread_id": cid if remaining else "",
+            }
+
+    def cancel(self) -> None:
+        """Esc / 停止：取消当前聆听或播报，并打断 opencode 任务。"""
+        self._cancel.set()
+        self._player.stop()
+        # 打断 opencode 会话（在事件循环线程里跑）
+        runner = self._opencode_runner
+        loop = self._loop
+        if runner is not None and loop is not None and not loop.is_closed():
+            try:
+                asyncio.run_coroutine_threadsafe(runner.cancel(), loop)
+            except Exception:
+                pass
+        # 未答复的权限请求一律按拒绝
+        if self._current_permission_id and runner is not None and loop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(runner.answer_permission, self._current_permission_id, False)
+            except Exception:
+                pass
+        self._current_permission_id = None
+        self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_IDLE}))
+
+    def answer_confirm(self, approved: bool) -> None:
+        """HUD 确认卡片 / 语音「确认」「取消」的入口（线程安全）。"""
+        req_id = self._current_permission_id
+        if not req_id:
+            return
+        runner = self._opencode_runner
+        loop = self._loop
+        if runner is None or loop is None or loop.is_closed():
+            return
+        self._current_permission_id = None
+        try:
+            loop.call_soon_threadsafe(runner.answer_permission, req_id, approved)
+        except Exception:
+            pass
+
+    @property
+    def speaking(self) -> bool:
+        return self._player.playing
+
+    # ── 主入口（在后台线程里跑）──────────────────────────────────
+    def start_listening(self) -> None:
+        self._cancel.clear()
+        self._final_text = ""
+        self._busy = True
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        try:
+            loop.run_until_complete(self._listen_cycle())
+        finally:
+            self._loop = None
+            self._busy = False
+            loop.close()
+
+    def stop_listening(self) -> None:
+        self.cancel()
+
+    async def _listen_cycle(self) -> None:
+        self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_LISTENING}))
+        self._mic.start()
+        asr: VolcanoASR | None = None
+        try:
+            asr_cfg = self._s.asr or {}
+            endpoint = (asr_cfg.get("endpoint") or "").strip()
+            api_key = (asr_cfg.get("api_key") or "").strip()
+            resource_id = (asr_cfg.get("resource_id") or "").strip()
+            if not (endpoint and api_key and resource_id):
+                raise RuntimeError("ASR API 未配置，请在设置 → 模型服务 或配置向导填写")
+            asr = VolcanoASR(
+                endpoint=endpoint,
+                api_key=api_key,
+                resource_id=resource_id,
+                request=build_request(asr_cfg),
+            )
+            await asr.connect()
+            self._session = asr
+
+            run_loop = asyncio.get_running_loop()
+            started_at = time.monotonic()
+            got_audio = False
+            while not self._cancel.is_set():
+                chunk = await run_loop.run_in_executor(None, self._mic.read, 0.1)
+                if chunk is None:
+                    if not got_audio and time.monotonic() - started_at > 8.0:
+                        break
+                    continue
+                got_audio = True
+                results = await asr.send_frame(chunk)
+                for r in results:
+                    self._handle_asr_result(r)
+                    if r.definite:
+                        self._final_text = r.text
+                if self._final_text:
+                    # 定稿：收尾 → 回复
+                    break
+            else:
+                # 被取消
+                pass
+            if not self._cancel.is_set() and not self._final_text:
+                tail = await asr.finish()
+                for r in tail:
+                    self._handle_asr_result(r)
+                    if r.definite:
+                        self._final_text = r.text
+
+            if self._final_text and not self._cancel.is_set():
+                await self._reply(self._final_text)
+        except Exception as e:  # noqa: BLE001
+            if not self._cancel.is_set():
+                self._bus.emit(Event(ev.EVT_ERROR, {"message": f"{type(e).__name__}: {e}"}))
+        finally:
+            self._mic.stop()
+            if self._session is not None:
+                try:
+                    await self._session.close()
+                except Exception:
+                    pass
+                self._session = None
+            self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_IDLE}))
+
+    def _handle_asr_result(self, r: AsrResult) -> None:
+        if r.definite:
+            self._bus.emit(Event(ev.EVT_ASR_FINAL, {"text": r.text}))
+        else:
+            self._bus.emit(Event(ev.EVT_ASR_PARTIAL, {"text": r.text}))
+
+    # ── 文字 → 回复 ─────────────────────────────────────────────
+    def submit_text(self, text: str) -> None:
+        """打字输入入口（主窗口）：与语音走同一条链路。"""
+        t = (text or "").strip()
+        if not t:
+            return
+        import threading
+
+        self._cancel.clear()
+        self._busy = True
+        threading.Thread(target=self._run_text, args=(t,), daemon=True).start()
+
+    def _run_text(self, text: str) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        try:
+            loop.run_until_complete(self._reply(text))
+        finally:
+            self._loop = None
+            self._busy = False
+            loop.close()
+            # 打字路径没有 _listen_cycle 的 finally，这里把状态收回待命
+            self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_IDLE}))
+
+    async def _reply(self, user_text: str) -> None:
+        from ..brain.llm import LLMClient
+        from ..opencode.intent import ROUTE_AGENT, classify_route
+
+        self._bus.emit(Event(ev.EVT_USER_TEXT, {"text": user_text}))
+        self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_THINKING}))
+        self._reset_round(user_text)
+        self._wire_history_hooks()
+
+        # 0) 语音确认词表：当前有未答复的权限请求时，先看这句是不是「确认/取消」
+        if self._current_permission_id is not None:
+            verdict = _confirm_word_verdict(user_text)
+            if verdict is not None:
+                self.answer_confirm(verdict)
+                self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_DONE}))
+                return
+
+        if not ((self._s.llm or {}).get("api_key") or "").strip():
+            self._bus.emit(Event(ev.EVT_ERROR, {"message": "LLM API Key 未配置，请在设置 → 模型服务 或配置向导填写"}))
+            self._record_round(user_text)
+            return
+        llm = LLMClient(self._s)
+        # 1) 意图分流：动手干活 / 需要实时信息或工具 → opencode；闲聊 → LLM 直接回答
+        want_action = (await classify_route(user_text, llm)) == ROUTE_AGENT
+        if want_action:
+            await self._run_opencode(user_text)
+            return
+
+        messages = [
+            {"role": "system", "content": "你是 Windows 桌面语音助手。回答简短、直接，像口播一样，不要用 Markdown。"},
+            *self._chat_history[-12:],
+            {"role": "user", "content": user_text},
+        ]
+        full: list[str] = []
+        try:
+            async for delta in llm.chat_stream(messages):
+                if self._cancel.is_set():
+                    self._record_round(user_text)
+                    return
+                full.append(delta)
+                self._bus.emit(Event(ev.EVT_ASSISTANT_DELTA, {"delta": delta}))
+        except Exception as e:  # noqa: BLE001
+            self._bus.emit(Event(ev.EVT_ERROR, {"message": f"LLM: {type(e).__name__}: {e}"}))
+            self._record_round(user_text)
+            return
+        text = "".join(full)
+        self._cur_assistant = [text]
+        if text.strip():
+            self._chat_history.append({"role": "user", "content": user_text})
+            self._chat_history.append({"role": "assistant", "content": text})
+            self._chat_history = self._chat_history[-20:]
+        self._bus.emit(Event(ev.EVT_ASSISTANT_DONE, {"text": text}))
+        if text and not self._cancel.is_set():
+            await self._speak(text)
+        self._record_round(user_text)
+
+    # ── opencode 执行 ───────────────────────────────────────────
+    def _get_opencode_runner(self):
+        if self._opencode_runner is not None:
+            return self._opencode_runner
+        from ..opencode import OpencodeClient, OpencodeRunner, SessionManager
+        from ..settings import DATA_DIR
+
+        oc = self._s.get("opencode") or {}
+        client = OpencodeClient(
+            base_url=oc.get("base_url", "http://127.0.0.1:28894"),
+            password_file=oc.get("password_file") or None,
+        )
+        sessions = SessionManager(
+            client,
+            workdir=oc.get("workdir", "C:\\Users\\Administrator"),
+            idle_timeout_s=float(oc.get("idle_timeout_s", 300)),
+            state_file=DATA_DIR / "opencode_last_session.json",
+        )
+        self._opencode_client = client
+        self._opencode_sessions = sessions
+        self._sync_opencode_session(self._resume_session_id)
+        self._opencode_runner = OpencodeRunner(
+            client,
+            sessions,
+            self._bus,
+            on_sentence=self._speak,
+            permission_timeout_s=float((self._s.get("safety") or {}).get("confirm_timeout_s", 8)),
+            on_permission=self._register_permission,
+        )
+        self._wire_history_hooks()
+        return self._opencode_runner
+
+    def _wire_history_hooks(self) -> None:
+        """挂一次全局钩子：记录工具时间线/回复增量，供历史落盘。"""
+        if getattr(self, "_history_hooks", False):
+            return
+        self._history_hooks = True
+
+        def _on_tool_call(e: Event) -> None:
+            self._cur_tools.append({"text": e.get("text", ""), "ok": None})
+
+        def _on_tool_result(e: Event) -> None:
+            for item in reversed(self._cur_tools):
+                if item["ok"] is None:
+                    item["text"] = e.get("text", item["text"])
+                    item["ok"] = bool(e.get("ok", False))
+                    break
+
+        def _on_delta(e: Event) -> None:
+            self._cur_assistant.append(e.get("delta", ""))
+
+        self._bus.on(ev.EVT_TOOL_CALL, _on_tool_call)
+        self._bus.on(ev.EVT_TOOL_RESULT, _on_tool_result)
+        self._bus.on(ev.EVT_ASSISTANT_DELTA, _on_delta)
+
+    def _register_permission(self, request_id: str, message: str) -> None:
+        """runner 弹确认卡片前登记：记下当前请求，等 HUD 按钮或语音回答。
+
+        注意：EVT_CONFIRM 事件已由 runner 自己发出，这里只登记 id。
+        """
+        self._current_permission_id = request_id
+
+    async def _run_opencode(self, user_text: str) -> None:
+        runner = self._get_opencode_runner()
+        try:
+            await runner.run(user_text)
+        except Exception as e:  # noqa: BLE001
+            self._bus.emit(Event(ev.EVT_ERROR, {"message": f"opencode 不可用或执行失败：{type(e).__name__}: {e}"}))
+            self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_ERROR}))
+        finally:
+            self._session_id = getattr(self._opencode_sessions, "session_id", "") or ""
+            self._record_round(user_text)
+
+    # ── 改派：把已落库的一轮对话交给 opencode 重做 ───────────────
+    def reassign_to_agent(self, thread_id: str, ts: float) -> dict:
+        """把某会话里 ts 对应的一轮原样交给 opencode 重新执行，完成后原位更新历史。
+
+        供对话页「交给 Agent 重做」按钮调用（线程安全）。同一时间只允许一轮在跑。
+        返回 ``{"ok": True}`` 或 ``{"ok": False, "error": "..."}``。
+        """
+        import threading
+
+        cid = (thread_id or "").strip()
+        if not cid:
+            return {"ok": False, "error": "会话不存在"}
+        if self._busy:
+            return {"ok": False, "error": "正在处理上一件事，请先停止或稍候再试"}
+        store = self._get_history()
+        try:
+            target_ts = float(ts)
+        except Exception:
+            return {"ok": False, "error": "记录时间无效"}
+        entries = store.messages(cid)
+        idx = next((i for i, e in enumerate(entries) if abs(e.ts - target_ts) < 1e-3), None)
+        if idx is None:
+            return {"ok": False, "error": "记录不存在或已被删除"}
+        text = entries[idx].user.strip()
+        if not text:
+            return {"ok": False, "error": "这条记录没有可改派的用户消息"}
+        # 续接该会话此前最近一次 opencode 会话（没有就用新会话）
+        prev_sid = next((x.session_id.strip() for x in reversed(entries[:idx]) if x.session_id.strip()), "")
+        self._cancel.clear()
+        self._busy = True
+        threading.Thread(
+            target=self._run_reassign,
+            args=(cid, target_ts, text, prev_sid),
+            daemon=True,
+        ).start()
+        return {"ok": True}
+
+    def _run_reassign(self, thread_id: str, ts: float, text: str, prev_sid: str) -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        try:
+            loop.run_until_complete(self._reassign_reply(thread_id, ts, text, prev_sid))
+        except Exception as e:  # noqa: BLE001
+            try:
+                self._finish_reassign(thread_id, ts, error=f"改派失败：{type(e).__name__}: {e}")
+            except Exception:
+                pass
+        finally:
+            self._loop = None
+            self._busy = False
+            loop.close()
+            self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_IDLE}))
+
+    async def _reassign_reply(self, thread_id: str, ts: float, text: str, prev_sid: str) -> None:
+        """在后台线程的事件循环里跑 opencode，并把结果原位回写到历史记录。"""
+        runner = self._get_opencode_runner()
+        is_active_thread = thread_id == (getattr(self, "_thread_id", "") or "")
+        self._reset_round(text)
+        self._round_thread_id = thread_id
+
+        errors: list[str] = []
+
+        def _on_error(e: Event) -> None:
+            msg = str(e.get("message", "")).strip()
+            if msg:
+                errors.append(msg)
+
+        self._bus.on(ev.EVT_ERROR, _on_error)
+        self._bus.emit(Event(ev.EVT_USER_TEXT, {"text": text}))
+        self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_THINKING}))
+        try:
+            self._sync_opencode_session(prev_sid)
+            self._resume_session_id = prev_sid
+            await runner.run(text)
+        except Exception as e:  # noqa: BLE001
+            msg = f"opencode 不可用或执行失败：{type(e).__name__}: {e}"
+            errors.append(msg)
+            self._bus.emit(Event(ev.EVT_ERROR, {"message": msg}))
+            self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_ERROR}))
+        finally:
+            self._bus.off(ev.EVT_ERROR, _on_error)
+
+        assistant = "".join(self._cur_assistant).strip()
+        sid = getattr(self._opencode_sessions, "session_id", "") or ""
+        self._finish_reassign(
+            thread_id,
+            ts,
+            active=is_active_thread,
+            assistant=assistant,
+            tools=list(self._cur_tools),
+            session_id=sid,
+            error=errors[-1] if errors else "",
+        )
+
+    def _finish_reassign(self, thread_id: str, ts: float, active: bool = False, **fields) -> None:
+        """把改派结果原位写回历史，并发出 history_saved 让界面刷新。"""
+        store = self._get_history()
+        updated = store.update_entry(thread_id, ts, **fields)
+        if updated is None:
+            return
+        # 若改派的是当前活动会话：重建 LLM 上下文并记住 opencode 会话
+        if active:
+            try:
+                remaining = store.messages(thread_id)
+                self._chat_history = self._chat_context_from_entries(remaining)
+                sid = str(fields.get("session_id") or "")
+                if sid:
+                    self._resume_session_id = sid
+                    self._session_id = sid
+            except Exception:
+                pass
+        self._bus.emit(Event(ev.EVT_HISTORY_SAVED, {"entry": updated.to_dict()}))
+
+    def _get_speak_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._speak_lock is None or self._speak_lock_loop is not loop:
+            self._speak_lock = asyncio.Lock()
+            self._speak_lock_loop = loop
+        return self._speak_lock
+
+    async def _speak_stream_pcm(self, tts, text: str, sample_rate: int, collected: list[bytes]) -> None:
+        """流式 PCM 边收边播；把收到的块同时记到 collected 供兜底。"""
+        from ..tts.mimo import STREAM_CHANNELS
+
+        loop = asyncio.get_running_loop()
+        self._player.open_pcm(sample_rate=sample_rate, channels=STREAM_CHANNELS)
+        try:
+            async for pcm in tts.stream_pcm(text):
+                if self._cancel.is_set():
+                    self._player.stop()
+                    break
+                collected.append(pcm)
+                self._player.feed_pcm(pcm)
+        except Exception:
+            self._player.stop()
+            await loop.run_in_executor(None, self._player.finish_pcm)
+            raise
+        ok, err = await loop.run_in_executor(None, self._player.finish_pcm)
+        if self._cancel.is_set():
+            return
+        if not collected:
+            raise RuntimeError("流式 TTS 未返回音频")
+        if not ok:
+            raise RuntimeError(err or "PCM 播放失败")
+
+    async def _speak(self, text: str) -> None:
+        text = (text or "").strip()
+        if not text:
+            return
+        tts_cfg = self._s.get("tts") or {}
+        if not bool(tts_cfg.get("enabled", True)):
+            return
+        if not ((tts_cfg.get("api_key") or "").strip()):
+            self._bus.emit(Event(ev.EVT_ERROR, {"message": "TTS API Key 未配置，请在设置 → 模型服务 或配置向导填写"}))
+            return
+        self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_SPEAKING}))
+        async with self._get_speak_lock():
+            if self._cancel.is_set():
+                return
+            from ..tts.mimo import STREAM_CHANNELS, STREAM_SAMPLE_RATE, MimmoTTS
+
+            loop = asyncio.get_running_loop()
+            tts = MimmoTTS(self._s)
+            sample_rate = int(tts_cfg.get("sample_rate") or STREAM_SAMPLE_RATE)
+            errors: list[str] = []
+            collected: list[bytes] = []
+            if bool(tts_cfg.get("stream", True)):
+                try:
+                    await self._speak_stream_pcm(tts, text, sample_rate, collected)
+                    return
+                except Exception as e:  # noqa: BLE001
+                    if self._cancel.is_set():
+                        return
+                    errors.append(f"流式 {type(e).__name__}: {e}")
+                # 输出流失败但已收到 PCM：先用 WAV 兜底播放
+                if collected:
+                    try:
+                        wav = self._player.pcm_to_wav(b"".join(collected), sample_rate, STREAM_CHANNELS)
+                        ok = await loop.run_in_executor(None, self._player.play, wav)
+                        if ok:
+                            return
+                        if self._cancel.is_set():
+                            return
+                        errors.append(f"WAV 播放 {self._player.last_error or '失败'}")
+                    except Exception as e:  # noqa: BLE001
+                        if self._cancel.is_set():
+                            return
+                        errors.append(f"WAV 兜底 {type(e).__name__}: {e}")
+            # 非流式合成兜底（也用于 tts.stream=false）
+            try:
+                if self._cancel.is_set():
+                    return
+                wav = await tts.synthesize(text)
+                ok = await loop.run_in_executor(None, self._player.play, wav)
+                if ok or self._cancel.is_set():
+                    return
+                errors.append(f"播放 {self._player.last_error or '失败'}")
+            except Exception as e:  # noqa: BLE001
+                if self._cancel.is_set():
+                    return
+                errors.append(f"非流式 {type(e).__name__}: {e}")
+            self._bus.emit(Event(ev.EVT_ERROR, {"message": "TTS: " + " / ".join(errors)[:160]}))
+
+

@@ -1,0 +1,35 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+
+# 构建与测试产物
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+pytest-of-Administrator/
+
+# 运行时数据（本机状态，不入库）
+data/.write_probe*
+data/.agents_probed
+data/.model_setup_shown
+data/boot.log
+data/debug/
+data/history.jsonl
+data/conversations.json
+data/opencode_last_session.json
+data/server_backups/
+data/workbench/
+data/worktrees/
+data/audit/*.jsonl
+data/cache/
+voicework-data/
+
+# 调试 / 测试残留
+tmp*
+dv_agents_*/
+dv_wb_*/
+
+tests/fixtures/screens/*.jpg
+tests/fixtures/screens/*.png
