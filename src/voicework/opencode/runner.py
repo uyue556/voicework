@@ -228,9 +228,18 @@ class OpencodeRunner:
             fut.set_result(approved)
 
     # ── 任务执行 ────────────────────────────────────────────────
-    async def run(self, text: str, timeout_s: float = 600.0) -> None:
-        """跑一次任务：建/取会话 → 发 prompt → 等 session.idle。"""
+    async def run(self, text: str, timeout_s: float = 600.0, model: str = "") -> None:
+        """跑一次任务：建/取会话 →（可选）切换模型 → 发 prompt → 等 session.idle。"""
         sid = await self._sessions.ensure_session(text)
+        ref = (model or "").strip()
+        if ref:
+            from ..workbench.model_catalog import parse_model_ref
+
+            try:
+                prov, mid, variant = parse_model_ref(ref)
+            except ValueError as e:
+                raise ValueError(f"Agent 模型格式不正确（{ref}）：{e}") from e
+            await self._client.switch_model(sid, prov, mid, variant)
         await self.run_with_session(sid, text, timeout_s=timeout_s)
 
     async def run_with_session(self, sid: str, text: str, timeout_s: float = 600.0) -> None:

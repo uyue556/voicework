@@ -2,36 +2,38 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QIcon, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from . import theme
-from .f_widgets import _quadrant_path
 
 
 def make_tray_icon(color: str = theme.RED, size: int = theme.TRAY_ICON_SIZE) -> QIcon:
-    """方向 F 四格几何标记图标（朱红 / 纸色 / 芥黄），免外部素材。"""
-    pm = QPixmap(size, size)
+    """voicework 标记图标：圆角方块 + 三道声波竖条（浅/深主题自适应），免外部素材。"""
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QColor, QPainter
+
+    scale = 2
+    s = int(size) * scale
+    pm = QPixmap(s, s)
+    pm.setDevicePixelRatio(scale)
     pm.fill(QColor(0, 0, 0, 0))
     p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    span = size - 2.0
-    gap = max(2.0, span / 12.0)
-    c = (span - gap) / 2.0
-    x0 = y0 = 1.0
-    cells = [
-        ((x0, y0, c, c), theme.RED, "RECT"),
-        ((x0 + c + gap, y0, c, c), theme.PAPER, "BL"),
-        ((x0, y0 + c + gap, c, c), theme.PAPER, "TR"),
-        ((x0 + c + gap, y0 + c + gap, c, c), theme.YELLOW, "RECT"),
-    ]
-    p.setPen(0 if False else QColor(0, 0, 0, 0))
-    for box, col, corner in cells:
-        p.setBrush(QColor(col))
-        if corner == "RECT":
-            p.drawRect(QRectF(*box))
-        else:
-            p.drawPath(_quadrant_path(box, corner))
+    p.setRenderHint(QPainter.Antialiasing, True)
+    bg = theme.TEXT
+    fg = theme.BG
+    p.setPen(0)
+    p.setBrush(QColor(bg))
+    p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.28, size * 0.28)
+    bw = max(2.0, size * 0.11)
+    gap = max(2.0, size * 0.10)
+    heights = (0.40, 0.62, 0.40)
+    total = bw * 3 + gap * 2
+    x0 = (size - total) / 2.0
+    p.setBrush(QColor(fg))
+    for i, hf in enumerate(heights):
+        h = size * hf
+        p.drawRoundedRect(QRectF(x0 + i * (bw + gap), (size - h) / 2.0, bw, h), bw / 2.0, bw / 2.0)
     p.end()
     return QIcon(pm)
 

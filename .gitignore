@@ -22,6 +22,7 @@ data/opencode_last_session.json
 data/server_backups/
 data/workbench/
 data/worktrees/
+data/skydive/
 data/audit/*.jsonl
 data/cache/
 voicework-data/

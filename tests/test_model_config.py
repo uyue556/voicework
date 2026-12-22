@@ -4,23 +4,21 @@ from __future__ import annotations
 import os
 
 from voicework.brain.llm import LLMClient
-from voicework.eyes.grounding import Grounder
 from voicework.settings import Settings
 from voicework.ui import settings_io as sio
 
 
 def test_load_defaults_when_env_empty():
     cfg = sio.load_model_config(env={})
-    assert set(cfg) == {"asr", "tts", "llm", "vlm"}
+    assert set(cfg) == {"asr", "tts", "llm"}
     assert cfg["asr"]["endpoint"].startswith("wss://openspeech.bytedance.com")
     assert cfg["asr"]["resource_id"] == "volc.seedasr.sauc.duration"
     assert cfg["llm"]["base_url"] == "https://api.deepseek.com"
     assert cfg["llm"]["model"] == "deepseek-flash"
     assert cfg["tts"]["model"] == "mimo-v2.5-tts"
-    assert cfg["vlm"]["model"] == "qwen3-vl-plus"
     assert all(cfg[k]["api_key"] == "" for k in cfg)
     assert sio.configured_service_count(cfg) == 0
-    assert sio.missing_services(cfg) == ["asr", "tts", "llm", "vlm"]
+    assert sio.missing_services(cfg) == ["asr", "tts", "llm"]
 
 
 def test_service_is_custom():
@@ -40,7 +38,7 @@ def test_save_model_config_writes_env_and_providers(tmp_path):
         "UNRELATED=1\nDEEPSEEK_API_KEY=old\nMIMO_API_KEY=keep\n",
         encoding="utf-8",
     )
-    yaml_file.write_text("llm: {}\nvlm: {}\ntts: {}\nasr: {}\n", encoding="utf-8")
+    yaml_file.write_text("llm: {}\ntts: {}\nasr: {}\n", encoding="utf-8")
 
     defaults = sio.load_model_config(env={})
     cfg = {
@@ -51,11 +49,6 @@ def test_save_model_config_writes_env_and_providers(tmp_path):
             "model": defaults["tts"]["model"],
         },
         "llm": {"api_key": "llm-key", "base_url": "https://my-llm.example/v1", "model": "my-model"},
-        "vlm": {
-            "api_key": "vlm-key",
-            "base_url": defaults["vlm"]["base_url"],
-            "model": defaults["vlm"]["model"],
-        },
     }
     sio.save_model_config(cfg, env_file=env_file, settings_file=yaml_file)
 
@@ -67,9 +60,6 @@ def test_save_model_config_writes_env_and_providers(tmp_path):
     assert env["DEEPSEEK_API_KEY"] == "llm-key"
     assert env["DEEPSEEK_BASE_URL"] == "https://my-llm.example/v1"
     assert env["DEEPSEEK_MODEL"] == "my-model"
-    assert env["DASHSCOPE_API_KEY"] == "vlm-key"
-    assert env["DASHSCOPE_BASE_URL"] == defaults["vlm"]["base_url"]
-    assert env["VLM_MODEL"] == "qwen3-vl-plus"
     assert env["MIMO_BASE_URL"] == defaults["tts"]["base_url"]
     assert env["MIMO_TTS_MODEL"] == "mimo-v2.5-tts"
     assert env["MIMO_API_KEY"] == "keep"  # 空 Key 不覆盖已有值
@@ -78,11 +68,10 @@ def test_save_model_config_writes_env_and_providers(tmp_path):
     assert sio.get_path(data, "asr.provider") == "volcano"
     assert sio.get_path(data, "tts.provider") == "mimo"
     assert sio.get_path(data, "llm.provider") == "custom"
-    assert sio.get_path(data, "vlm.provider") == "dashscope"
 
     loaded = sio.load_model_config(env_file=env_file)
     assert loaded["tts"]["api_key"] == "keep"
-    assert sio.configured_service_count(loaded) == 4
+    assert sio.configured_service_count(loaded) == 3
     assert sio.missing_services(loaded) == []
 
 
@@ -117,7 +106,7 @@ def test_first_run_model_setup_shows_once(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "DATA_DIR", tmp_path)
     monkeypatch.setattr(st, "APP_HOME", tmp_path)
     monkeypatch.setattr(sio, "load_model_config", lambda *a, **k: {
-        "asr": {"api_key": ""}, "tts": {"api_key": ""}, "llm": {"api_key": ""}, "vlm": {"api_key": ""},
+        "asr": {"api_key": ""}, "tts": {"api_key": ""}, "llm": {"api_key": ""},
     })
     made = []
 
@@ -154,7 +143,7 @@ def test_first_run_model_setup_skipped_when_configured(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "DATA_DIR", tmp_path)
     monkeypatch.setattr(st, "APP_HOME", tmp_path)
     monkeypatch.setattr(sio, "load_model_config", lambda *a, **k: {
-        "asr": {"api_key": "k"}, "tts": {"api_key": ""}, "llm": {"api_key": ""}, "vlm": {"api_key": ""},
+        "asr": {"api_key": "k"}, "tts": {"api_key": ""}, "llm": {"api_key": ""},
     })
     made = []
 
@@ -169,19 +158,3 @@ def test_first_run_model_setup_skipped_when_configured(tmp_path, monkeypatch):
     fake_app._maybe_first_run_model_setup()
     assert made == []  # 已填写过 API，不再弹窗
     assert (tmp_path / ".model_setup_shown").exists()
-
-
-def test_grounder_provider_aware_extra_and_model_fallback(monkeypatch):
-    monkeypatch.delenv("VLM_MODEL", raising=False)
-    ds = Grounder(Settings({
-        "vlm": {"provider": "dashscope", "model": "", "api_key": "k", "high_resolution": True},
-    }))
-    assert ds._model == "qwen3-vl-plus"
-    extra = ds._extra_body(False)
-    assert extra == {"enable_thinking": False, "vl_high_resolution_images": True}
-
-    custom = Grounder(Settings({
-        "vlm": {"provider": "custom", "model": "my-vlm", "base_url": "https://my-vlm.example/v1", "api_key": "k"},
-    }))
-    assert custom._model == "my-vlm"
-    assert custom._extra_body(False) is None

@@ -1,4 +1,4 @@
-"""方向 F 的确认 / 提示 / 输入对话框（米纸底、方角、朱红主按钮、F 风格无边框标题栏）。
+"""确认 / 提示 / 输入对话框（Codex 风格：圆角卡片、中性色、主操作深色胶囊按钮）。
 
 所有弹窗使用 FramelessDialog（无系统标题栏，自带可拖拽 TitleBar + 关闭按钮）。
 """
@@ -18,7 +18,7 @@ from .title_bar import FramelessDialog
 
 
 def _label(text: str, px: int = 14, weight: int = 400, family: str = T.SANS,
-           color: str = T.INK, wrap: bool = True) -> QLabel:
+           color: str = T.TEXT, wrap: bool = True) -> QLabel:
     lb = QLabel(text)
     lb.setFont(T.qfont(px, weight, family))
     lb.setStyleSheet(f"color: {color}; background: transparent;")
@@ -29,18 +29,19 @@ def _label(text: str, px: int = 14, weight: int = 400, family: str = T.SANS,
 def _dialog_button(text: str, primary: bool = False, default: bool = False) -> QPushButton:
     b = QPushButton(text)
     b.setCursor(Qt.PointingHandCursor)
-    b.setFixedHeight(38)
+    b.setFixedHeight(36)
+    b.setFocusPolicy(Qt.NoFocus)
     if primary:
         b.setStyleSheet(
-            f"QPushButton {{ background: {T.RED_DEEP}; color: {T.PAPER}; border: none; "
-            f"padding: 0 22px; font-family: '{T.SANS}'; font-size: 13px; font-weight: 600; }}"
-            f"QPushButton:hover {{ background: {T.RED_HOVER}; }}"
+            f"QPushButton {{ background: {T.PRIMARY}; color: {T.ON_PRIMARY}; border: none; "
+            f"border-radius: 9px; padding: 0 18px; font-family: {T.SANS_QSS}; font-size: 13px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: {T.PRIMARY_HOVER}; }}"
         )
     else:
         b.setStyleSheet(
-            f"QPushButton {{ background: transparent; color: {T.INK}; border: 1px solid {T.INK}; "
-            f"padding: 0 18px; font-family: '{T.SANS}'; font-size: 13px; }}"
-            f"QPushButton:hover {{ background: {T.PAPER_2}; }}"
+            f"QPushButton {{ background: transparent; color: {T.TEXT}; border: 1px solid {T.LINE_STRONG}; "
+            f"border-radius: 9px; padding: 0 16px; font-family: {T.SANS_QSS}; font-size: 13px; }}"
+            f"QPushButton:hover {{ background: {T.BG_HOVER}; }}"
         )
     if default:
         b.setDefault(True)
@@ -57,15 +58,17 @@ def ask_yes_no(
     no_text: str = "取消",
     default_yes: bool = True,
 ) -> bool:
-    """F 风格「是 / 否」确认框；返回是否点了 yes。"""
+    """「是 / 否」确认框；返回是否点了 yes。"""
     dlg = FramelessDialog(parent, title=title)
-    dlg.setMinimumWidth(440)
-    dlg.body_layout.addWidget(_label(text, 14, 400, T.SANS, T.INK, wrap=True))
+    dlg.setMinimumWidth(430)
+    dlg.body_layout.setContentsMargins(24, 18, 24, 20)
+    dlg.body_layout.setSpacing(10)
+    dlg.body_layout.addWidget(_label(text, 14, 400, T.SANS, T.TEXT, wrap=True))
     if informative:
-        dlg.body_layout.addWidget(_label(informative, 12, 400, T.SANS, T.MUTED, wrap=True))
+        dlg.body_layout.addWidget(_label(informative, 12.5, 400, T.SANS, T.TEXT_2, wrap=True))
     row = QHBoxLayout()
-    row.setContentsMargins(0, 6, 0, 0)
-    row.setSpacing(12)
+    row.setContentsMargins(0, 8, 0, 0)
+    row.setSpacing(8)
     row.addStretch(1)
     btn_no = _dialog_button(no_text, primary=False, default=not default_yes)
     btn_no.clicked.connect(dlg.reject)
@@ -86,25 +89,28 @@ def ask_text(
     ok_text: str = "保存",
     cancel_text: str = "取消",
 ) -> str | None:
-    """F 风格文本输入框；取消返回 None。"""
+    """文本输入框；取消返回 None。"""
     dlg = FramelessDialog(parent, title=title)
-    dlg.setMinimumWidth(440)
-    dlg.body_layout.addWidget(_label(label, 13, 400, T.SANS, T.MUTED, wrap=True))
+    dlg.setMinimumWidth(430)
+    dlg.body_layout.setContentsMargins(24, 18, 24, 20)
+    dlg.body_layout.setSpacing(10)
+    dlg.body_layout.addWidget(_label(label, 12.5, 400, T.SANS, T.TEXT_2, wrap=True))
 
     le = QLineEdit(default)
-    le.setFixedHeight(40)
-    le.setFont(T.qfont(14, 400, T.SANS))
+    le.setFixedHeight(38)
+    le.setFont(T.qfont(13.5, 400, T.SANS))
     le.setStyleSheet(
-        f"QLineEdit {{ background: transparent; border: none; border-bottom: 1px solid {T.INK}; "
-        f"border-radius: 0; padding: 0 2px; color: {T.INK}; }}"
+        f"QLineEdit {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE_STRONG}; "
+        f"border-radius: 10px; padding: 0 12px; color: {T.TEXT}; }}"
+        f"QLineEdit:focus {{ border-color: {T.TEXT_3}; }}"
     )
     le.selectAll()
     dlg.body_layout.addWidget(le)
-    dlg.body_layout.addSpacing(4)
+    dlg.body_layout.addSpacing(2)
 
     row = QHBoxLayout()
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(12)
+    row.setContentsMargins(0, 6, 0, 0)
+    row.setSpacing(8)
     row.addStretch(1)
     cancel = _dialog_button(cancel_text, primary=False)
     cancel.clicked.connect(dlg.reject)
@@ -121,12 +127,14 @@ def ask_text(
 
 
 def info(parent, title: str, text: str) -> None:
-    """F 风格提示框（单一「好的」按钮）。"""
+    """提示框（单一「好的」按钮）。"""
     dlg = FramelessDialog(parent, title=title)
     dlg.setMinimumWidth(400)
-    dlg.body_layout.addWidget(_label(text, 14, 400, T.SANS, T.INK, wrap=True))
+    dlg.body_layout.setContentsMargins(24, 18, 24, 20)
+    dlg.body_layout.setSpacing(10)
+    dlg.body_layout.addWidget(_label(text, 14, 400, T.SANS, T.TEXT, wrap=True))
     row = QHBoxLayout()
-    row.setContentsMargins(0, 6, 0, 0)
+    row.setContentsMargins(0, 8, 0, 0)
     row.addStretch(1)
     ok = _dialog_button("好的", primary=True, default=True)
     ok.clicked.connect(dlg.accept)

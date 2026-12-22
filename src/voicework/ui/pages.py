@@ -1,4 +1,4 @@
-"""设置 / 关于 / Agent 三页（方向 F 几何声场：米纸底、方角、衬线标题、红标签）。"""
+"""设置 / 关于 / Agent 三页（Codex 风格：中性表面、分类侧栏、行式设置项、圆角控件）。"""
 from __future__ import annotations
 
 import os
@@ -10,7 +10,6 @@ from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -25,265 +24,407 @@ from PySide6.QtWidgets import (
 from ..agents import SUPPORTED_MCP_AGENTS
 from . import settings_io as sio
 from . import theme as T
-from .f_widgets import GeomMark, ToggleSwitch
+from .f_widgets import GeomMark, Pill, SegmentedControl, ToggleSwitch
 
 
 def _label(text: str, px: int = 13, weight: int = 400, family: str = T.SANS,
-           color: str = T.INK, wrap: bool = False) -> QLabel:
+           color: str = "TEXT", wrap: bool = False) -> QLabel:
     lb = QLabel(text)
     lb.setFont(T.qfont(px, weight, family))
-    lb.setStyleSheet(f"color: {color}; background: transparent;")
+    tok = T.token_of(color)
+    if tok:
+        T.style(lb, lambda w, tok=tok: f"color: {T.c(tok)}; background: transparent; border: none;")
+    else:
+        lb.setStyleSheet(f"color: {color}; background: transparent; border: none;")
     if wrap:
         lb.setWordWrap(True)
     return lb
 
 
-def _scroll_page(inner: QWidget) -> QScrollArea:
-    """44px 外边距 + 内容最宽 1250 居中。"""
-    inner.setMaximumWidth(1250)
-    host = QWidget()
-    host.setObjectName("PageHost")
-    host.setStyleSheet(f"QWidget#PageHost {{ background: {T.PAPER}; }}")
-    hl = QHBoxLayout(host)
-    hl.setContentsMargins(44, 28, 44, 30)
-    hl.setSpacing(0)
-    hl.addStretch(1)
-    hl.addWidget(inner, 100)
-    hl.addStretch(1)
+def _input_qss(mono: bool = True, readonly: bool = False) -> str:
+    family = T.MONO_QSS if mono else T.SANS_QSS
+    color = T.TEXT_3 if readonly else T.TEXT
+    return (
+        f"QLineEdit, QSpinBox {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE_STRONG}; "
+        f"border-radius: 8px; padding: 0 10px; color: {color}; font-family: {family}; font-size: 12.5px; "
+        f"selection-background-color: {T.ACCENT}; }}"
+        f"QLineEdit:focus, QSpinBox:focus {{ border-color: {T.TEXT_3}; }}"
+    )
+
+
+def _style_line_edit(le: QLineEdit) -> None:
+    """输入框：调色板（占位符/文本色）+ 样式表一起按当前主题重算。"""
+    pal = le.palette()
+    pal.setColor(QPalette.PlaceholderText, QColor(T.TEXT_3))
+    pal.setColor(QPalette.Text, QColor(T.TEXT))
+    le.setPalette(pal)
+    le.setStyleSheet(_input_qss(mono=True))
+
+
+def _ghost_btn(text: str, height: int = 32) -> QPushButton:
+    b = QPushButton(text)
+    b.setCursor(Qt.PointingHandCursor)
+    b.setFocusPolicy(Qt.NoFocus)
+    b.setFixedHeight(height)
+    T.style(
+        b,
+        lambda w: (
+            f"QPushButton {{ background: transparent; color: {T.TEXT}; border: 1px solid {T.LINE_STRONG}; "
+            f"border-radius: 8px; padding: 0 14px; font-family: {T.SANS_QSS}; font-size: 12.5px; }}"
+            f"QPushButton:hover {{ background: {T.BG_HOVER}; }}"
+            f"QPushButton:disabled {{ color: {T.TEXT_3}; border-color: {T.LINE}; }}"
+        ),
+    )
+    return b
+
+
+def _primary_btn(text: str, height: int = 32) -> QPushButton:
+    b = QPushButton(text)
+    b.setCursor(Qt.PointingHandCursor)
+    b.setFocusPolicy(Qt.NoFocus)
+    b.setFixedHeight(height)
+    T.style(
+        b,
+        lambda w: (
+            f"QPushButton {{ background: {T.PRIMARY}; color: {T.ON_PRIMARY}; border: none; "
+            f"border-radius: 999px; padding: 0 16px; font-family: {T.SANS_QSS}; font-size: 12.5px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: {T.PRIMARY_HOVER}; }}"
+            f"QPushButton:disabled {{ background: transparent; color: {T.TEXT_3}; border: 1px solid {T.LINE}; }}"
+        ),
+    )
+    return b
+
+
+def _scroll_area(host: QWidget, obj_name: str = "PageScroll") -> QScrollArea:
     scroll = QScrollArea()
-    scroll.setObjectName("PageScroll")
+    scroll.setObjectName(obj_name)
     scroll.setWidgetResizable(True)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     scroll.setFrameShape(QFrame.NoFrame)
-    scroll.setStyleSheet(
-        f"QScrollArea#PageScroll {{ background: {T.PAPER}; border: none; }}"
-        f"QScrollBar:vertical {{ width: 10px; background: transparent; border: none; }}"
-        f"QScrollBar::handle:vertical {{ background: {T.LINE}; min-height: 24px; border-radius: 0; margin: 0 3px; }}"
-        f"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}"
-    )
+    # 滚动区只用静态边框规则 + 调色板背景，避免换肤时对整棵内容树重刷样式表
+    scroll.setStyleSheet(f"QScrollArea#{obj_name} {{ border: none; }}")
+    T.bg(scroll, "BG")
     scroll.setWidget(host)
     return scroll
 
 
-def _page_header(title: str, desc: str) -> QFrame:
-    head = QFrame()
-    head.setObjectName("PageHeader")
-    head.setStyleSheet(
-        f"QFrame#PageHeader {{ background: transparent; border: none; border-bottom: 1px solid {T.INK}; }}"
-    )
-    hl = QHBoxLayout(head)
-    hl.setContentsMargins(0, 0, 0, 18)
-    hl.setSpacing(24)
-    left = QVBoxLayout()
-    left.setContentsMargins(0, 0, 0, 0)
-    left.setSpacing(8)
-    left.addWidget(_label(title, 46, 900, T.SERIF_BLACK, T.INK))
-    d = _label(desc, 14, 400, T.SANS, T.MUTED, wrap=True)
-    d.setMaximumWidth(640)
-    left.addWidget(d)
-    hl.addLayout(left, 1)
-    mark = GeomMark(55)
-    hl.addWidget(mark, 0, Qt.AlignBottom | Qt.AlignRight)
-    return head
+def _centered_host(max_width: int, margin_h: int = 2) -> tuple[QWidget, QVBoxLayout]:
+    """返回可放进 QScrollArea 的宿主：内容水平居中、最大宽度 max_width。"""
+    host = QWidget()
+    T.bg(host, "BG")
+    hl = QHBoxLayout(host)
+    hl.setContentsMargins(36, 28, 36, 40)
+    hl.setSpacing(0)
+    inner = QWidget()
+    inner.setMaximumWidth(max_width)
+    inner.setStyleSheet("background: transparent;")
+    il = QVBoxLayout(inner)
+    il.setContentsMargins(0, 0, 0, 0)
+    il.setSpacing(0)
+    il.setAlignment(Qt.AlignTop)
+    hl.addStretch(1)
+    hl.addWidget(inner, 100)
+    hl.addStretch(1)
+    return host, il
 
 
-def _group(title: str) -> tuple[QWidget, QVBoxLayout]:
-    """带 2px 墨色顶线 + 红标签的分组。"""
-    box = QWidget()
-    v = QVBoxLayout(box)
-    v.setContentsMargins(0, 0, 0, 0)
-    v.setSpacing(0)
-    line = QFrame()
-    line.setFixedHeight(2)
-    line.setStyleSheet(f"background: {T.INK}; border: none;")
-    v.addWidget(line)
-    h = _label(title, 14, 700, T.SERIF, T.RED_DEEP)
-    h.setContentsMargins(0, 10, 0, 4)
-    v.addWidget(h)
-    v.setAlignment(Qt.AlignTop)
-    return box, v
-
-
-# ── 设置页 ────────────────────────────────────────────────────
+# ══ 设置页 ══════════════════════════════════════════════════════
 class SettingsPage(QWidget):
     saved = Signal()
     wizardRequested = Signal()
 
+    _CATEGORIES = (
+        ("general", "通用"),
+        ("appearance", "外观"),
+        ("voice", "语音与路由"),
+        ("models", "模型服务"),
+        ("agents", "Agent 接入"),
+        ("about", "关于"),
+    )
+
     def __init__(self, on_saved: Callable[[], None] | None = None, parent=None):
         super().__init__(parent)
         self.setObjectName("SettingsPage")
-        self.setAutoFillBackground(True)
+        T.bg(self, "BG")
         self._on_saved = on_saved
+        self._loading = False
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(450)
+        self._save_timer.timeout.connect(self._auto_save)
         self._yaml = sio.load_yaml_raw()
         self._env = sio.load_env_values()
-
-        inner = QWidget()
-        il = QVBoxLayout(inner)
-        il.setContentsMargins(0, 0, 0, 0)
-        il.setSpacing(0)
-        il.addWidget(_page_header(
-            "设置",
-            "模型 API 与密钥写入 .env（可用预设或自定义兼容接口）；其它项写入 config/settings.yaml。改完保存后立即生效。",
-        ))
-        il.addSpacing(26)
-
         self._env_vars: dict[str, str] = {}
         self._fields: dict[str, QLineEdit] = {}
         self._secret_fields: dict[str, QLineEdit] = {}
+        self._sections: dict[str, QWidget] = {}
+        self._cat_btns: dict[str, QPushButton] = {}
+        self._category = "general"
 
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(46)
-        grid.setVerticalSpacing(24)
-        grid.setAlignment(Qt.AlignTop)
-
-        # 第 1 行左：模型服务（LLM / VLM）
-        box, v = _group("模型服务")
-        for path, text in (
-            ("llm.model", "LLM 模型"),
-            ("llm.base_url", "LLM 地址"),
-            ("vlm.model", "VLM 模型"),
-            ("vlm.base_url", "VLM 地址"),
-        ):
-            self._add_field(v, path, text)
-        grid.addWidget(box, 0, 0)
-
-        # 第 1 行右：语音与热键
-        box, v = _group("语音与热键")
-        for path, text in (
-            ("asr.endpoint", "ASR 地址"),
-            ("asr.resource_id", "ASR Resource"),
-            ("hotkey.speak", "语音热键"),
-        ):
-            self._add_field(v, path, text)
-        self._confirm_timeout = self._make_spin(v, "确认超时 (s)", 1, 120,
-                                                int(sio.get_path(self._yaml, "safety.confirm_timeout_s", 8) or 8))
-        grid.addWidget(box, 0, 1)
-
-        # 第 2 行左：TTS 语音
-        box, v = _group("TTS 语音")
-        for path, text in (
-            ("tts.model", "TTS 模型"),
-            ("tts.base_url", "TTS 地址"),
-            ("tts.voice", "TTS 音色"),
-        ):
-            self._add_field(v, path, text, placeholder="留空 = 默认" if path == "tts.voice" else "")
-        grid.addWidget(box, 1, 0)
-
-        # 第 2 行右：opencode
-        box, v = _group("opencode")
-        for path, text in (
-            ("opencode.base_url", "opencode 地址"),
-            ("opencode.workdir", "工作目录"),
-        ):
-            self._add_field(v, path, text)
-        self._idle = self._make_spin(v, "会话空闲超时 (s)", 10, 86400,
-                                     int(sio.get_path(self._yaml, "opencode.idle_timeout_s", 300) or 300))
-        grid.addWidget(box, 1, 1)
-
-        # 第 3 行左：API 密钥（掩码）
-        box, v = _group("API 密钥（掩码）")
-        for key in sio.SECRET_KEYS:
-            val = self._env.get(key, "")
-            le = self._make_field(v, key, val, placeholder="已配置" if val else "未配置", mono=True)
-            le.setEchoMode(QLineEdit.Password)
-            self._secret_fields[key] = le
-        grid.addWidget(box, 2, 0)
-
-        # 第 3 行右：播报与界面（开关集中分组）
-        box, v = _group("播报与界面")
-        self._tts_enabled = self._make_toggle(v, "语音播报回复", "tts.enabled",
-                                              bool(sio.get_path(self._yaml, "tts.enabled", True)))
-        self._show_on_start = self._make_toggle(v, "启动时打开主窗口", "ui.show_on_start",
-                                                bool(sio.get_path(self._yaml, "ui.show_on_start", True)))
-        self._close_to_tray = self._make_toggle(v, "关闭主窗口时隐藏到托盘", "ui.close_to_tray",
-                                                bool(sio.get_path(self._yaml, "ui.close_to_tray", True)))
-        grid.addWidget(box, 2, 1)
-
-        grid.setColumnStretch(0, 1)
-        grid.setColumnStretch(1, 1)
-        il.addLayout(grid)
-        il.addStretch(1)
-
-        # 底部固定操作栏（滚动区外，始终可见）
-        foot_bar = QFrame()
-        foot_bar.setObjectName("SettingsFootBar")
-        foot_bar.setFixedHeight(72)
-        foot_bar.setStyleSheet(
-            f"QFrame#SettingsFootBar {{ background: {T.PAPER}; border: none; border-top: 1px solid {T.INK}; }}"
-        )
-        fb = QHBoxLayout(foot_bar)
-        fb.setContentsMargins(44, 0, 44, 0)
-        fb.setSpacing(0)
-        fb.addStretch(1)
-        foot = QWidget()
-        foot.setMaximumWidth(1250)
-        fl = QHBoxLayout(foot)
-        fl.setContentsMargins(0, 0, 0, 0)
-        fl.setSpacing(12)
-        fl.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
-        self._save_btn = QPushButton("保存设置")
-        self._save_btn.setObjectName("SaveButton")
-        self._save_btn.setCursor(Qt.PointingHandCursor)
-        self._save_btn.setFixedHeight(44)
-        self._save_btn.setStyleSheet(
-            f"QPushButton#SaveButton {{ background: {T.RED_DEEP}; color: {T.PAPER}; border: none; "
-            f"padding: 0 28px; font-family: '{T.SANS}'; font-size: 14px; font-weight: 600; }}"
-            f"QPushButton#SaveButton:hover {{ background: {T.RED_HOVER}; }}"
-        )
-        self._save_btn.clicked.connect(self._on_save)
-        fl.addWidget(self._save_btn)
-
-        self._reset_btn = QPushButton("恢复当前值")
-        self._reset_btn.setObjectName("GhostButton")
-        self._reset_btn.setCursor(Qt.PointingHandCursor)
-        self._reset_btn.setFixedHeight(44)
-        self._reset_btn.setStyleSheet(
-            f"QPushButton#GhostButton {{ background: transparent; color: {T.INK}; border: 1px solid {T.INK}; "
-            f"padding: 0 20px; font-family: '{T.SANS}'; font-size: 14px; font-weight: 400; }}"
-            f"QPushButton#GhostButton:hover {{ background: {T.PAPER_2}; }}"
-        )
-        self._reset_btn.clicked.connect(self._on_reset)
-        fl.addWidget(self._reset_btn)
-
-        self._wizard_btn = QPushButton("模型配置向导")
-        self._wizard_btn.setObjectName("GhostButton")
-        self._wizard_btn.setCursor(Qt.PointingHandCursor)
-        self._wizard_btn.setFixedHeight(44)
-        self._wizard_btn.setStyleSheet(
-            f"QPushButton#GhostButton {{ background: transparent; color: {T.INK}; border: 1px solid {T.INK}; "
-            f"padding: 0 20px; font-family: '{T.SANS}'; font-size: 14px; font-weight: 400; }}"
-            f"QPushButton#GhostButton:hover {{ background: {T.PAPER_2}; }}"
-        )
-        self._wizard_btn.clicked.connect(self.wizardRequested.emit)
-        fl.addWidget(self._wizard_btn)
-
-        self._status = _label("", 13, 400, T.SANS, T.BLUE_DEEP)
-        fl.addWidget(self._status, 0, Qt.AlignVCenter)
-        fl.addStretch(1)
-        fb.addWidget(foot, 100)
-        fb.addStretch(1)
-
-        root = QVBoxLayout(self)
+        root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        root.addWidget(_scroll_page(inner), 1)
-        root.addWidget(foot_bar, 0)
 
-    # ── 字段工厂 ────────────────────────────────────────────────
+        # ── 左：分类导航 ──
+        nav = QWidget()
+        nav.setFixedWidth(208)
+        nav.setStyleSheet("background: transparent;")
+        nv = QVBoxLayout(nav)
+        nv.setContentsMargins(24, 30, 12, 20)
+        nv.setSpacing(2)
+        title = _label("设置", 22, 620, T.SANS, T.TEXT)
+        title.setContentsMargins(10, 0, 0, 14)
+        nv.addWidget(title)
+        for key, text in self._CATEGORIES:
+            b = QPushButton(text)
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setFixedHeight(32)
+            T.style(
+                b,
+                lambda w: (
+                    f"QPushButton {{ background: transparent; border: none; border-radius: 8px; text-align: left; "
+                    f"padding: 0 10px; color: {T.TEXT_2}; font-family: {T.SANS_QSS}; font-size: 13.5px; }}"
+                    f"QPushButton:hover {{ background: {T.BG_HOVER}; color: {T.TEXT}; }}"
+                    f"QPushButton:checked {{ background: {T.BG_ACTIVE}; color: {T.TEXT}; font-weight: 600; }}"
+                ),
+            )
+            b.clicked.connect(lambda _=False, k=key: self._switch_category(k))
+            nv.addWidget(b)
+            self._cat_btns[key] = b
+        nv.addStretch(1)
+        root.addWidget(nav, 0)
+
+        # ── 右：滚动内容 + 底栏 ──
+        right = QWidget()
+        right.setStyleSheet("background: transparent;")
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(0)
+
+        host = QWidget()
+        T.bg(host, "BG")
+        hl = QHBoxLayout(host)
+        hl.setContentsMargins(20, 30, 36, 48)
+        hl.setSpacing(0)
+        inner = QWidget()
+        inner.setMaximumWidth(680)
+        inner.setStyleSheet("background: transparent;")
+        il = QVBoxLayout(inner)
+        il.setContentsMargins(0, 0, 0, 0)
+        il.setSpacing(0)
+        il.setAlignment(Qt.AlignTop)
+        hl.addWidget(inner, 100)
+        hl.addStretch(1)
+
+        for key, builder in (
+            ("general", self._build_general),
+            ("appearance", self._build_appearance),
+            ("voice", self._build_voice),
+            ("models", self._build_models),
+            ("agents", self._build_agents),
+            ("about", self._build_about),
+        ):
+            sec = QWidget()
+            sec.setStyleSheet("background: transparent;")
+            sl = QVBoxLayout(sec)
+            sl.setContentsMargins(0, 0, 0, 0)
+            sl.setSpacing(0)
+            builder(sl)
+            sl.addStretch(1)
+            sec.hide()
+            il.addWidget(sec)
+            self._sections[key] = sec
+        il.addStretch(1)
+        rv.addWidget(_scroll_area(host, "SettingsScroll"), 1)
+
+        # 底部固定操作栏
+        foot = QFrame()
+        foot.setObjectName("SettingsFoot")
+        foot.setFixedHeight(56)
+        T.style(
+            foot,
+            lambda w: f"QFrame#SettingsFoot {{ background: {T.BG}; border: none; border-top: 1px solid {T.LINE}; }}",
+        )
+        fl = QHBoxLayout(foot)
+        fl.setContentsMargins(44, 0, 36, 0)
+        fl.setSpacing(10)
+        self._auto_hint = _label("修改后自动保存", 12, 400, T.SANS, T.TEXT_3)
+        fl.addWidget(self._auto_hint, 0, Qt.AlignVCenter)
+        self._status = _label("", 12, 400, T.SANS, T.OK)
+        fl.addWidget(self._status, 0, Qt.AlignVCenter)
+        fl.addStretch(1)
+        self._reset_btn = _ghost_btn("恢复当前值", 32)
+        self._reset_btn.clicked.connect(self._on_reset)
+        fl.addWidget(self._reset_btn, 0, Qt.AlignVCenter)
+        self._wizard_btn = _ghost_btn("模型配置向导", 32)
+        self._wizard_btn.clicked.connect(self.wizardRequested.emit)
+        fl.addWidget(self._wizard_btn, 0, Qt.AlignVCenter)
+        rv.addWidget(foot, 0)
+        root.addWidget(right, 1)
+
+        self._switch_category("general")
+        self.reload()
+
+    # ── 分类切换 ────────────────────────────────────────────────
+    def _switch_category(self, key: str) -> None:
+        if key not in self._sections:
+            return
+        self._category = key
+        for k, sec in self._sections.items():
+            sec.setVisible(k == key)
+        for k, b in self._cat_btns.items():
+            b.blockSignals(True)
+            b.setChecked(k == key)
+            b.blockSignals(False)
+
+    # ── 行式布局助手 ────────────────────────────────────────────
+    def _sec_head(self, lay: QVBoxLayout, title: str, lead: str) -> None:
+        lay.addWidget(_label(title, 22, 620, T.SANS, T.TEXT))
+        lb = _label(lead, 13.5, 400, T.SANS, T.TEXT_2, wrap=True)
+        lb.setContentsMargins(0, 6, 0, 4)
+        lay.addWidget(lb)
+
+    def _group_label(self, lay: QVBoxLayout, text: str) -> None:
+        lb = _label(text, 12, 600, T.SANS, T.TEXT_3)
+        lb.setContentsMargins(0, 22, 0, 4)
+        lay.addWidget(lb)
+
+    def _row(self, lay: QVBoxLayout) -> tuple[QFrame, QHBoxLayout]:
+        row = QFrame()
+        T.style(row, lambda w: f"QFrame {{ background: transparent; border: none; border-bottom: 1px solid {T.LINE}; }}")
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 13, 0, 13)
+        h.setSpacing(24)
+        lay.addWidget(row)
+        return row, h
+
     @staticmethod
-    def _field_qss(mono: bool = True, readonly: bool = False) -> str:
-        family = T.MONO if mono else T.SANS
-        color = T.MUTED if readonly else T.INK
-        line = T.LINE if readonly else T.INK_2
-        focus = "" if readonly else f"QLineEdit:focus, QSpinBox:focus {{ border-bottom: 1px solid {T.INK}; }}"
-        return (
-            f"QLineEdit, QSpinBox {{ background: transparent; border: none; "
-            f"border-bottom: 1px solid {line}; border-radius: 0; padding: 0 2px; "
-            f"color: {color}; font-family: '{family}'; font-size: 13px; }}"
-            + focus
+    def _row_text(title: str, desc: str = "") -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent; border: none;")
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(3)
+        v.addWidget(_label(title, 14, 500, T.SANS, T.TEXT, wrap=True))
+        if desc:
+            v.addWidget(_label(desc, 12.5, 400, T.SANS, T.TEXT_2, wrap=True))
+        return w
+
+    def _add_info_row(self, lay: QVBoxLayout, title: str, desc: str, right: QWidget) -> None:
+        _row, h = self._row(lay)
+        h.addWidget(self._row_text(title, desc), 1)
+        h.addWidget(right, 0, Qt.AlignVCenter)
+
+    # ── 通用 ────────────────────────────────────────────────────
+    def _build_general(self, lay: QVBoxLayout) -> None:
+        self._sec_head(lay, "通用", "改动即时生效，不需要保存。")
+        self._close_to_tray = self._make_toggle(
+            lay, "关闭主窗口时隐藏到托盘", "关闭后仍在后台监听热键与语音；关掉则直接退出进程。",
+            "ui.close_to_tray", bool(sio.get_path(self._yaml, "ui.close_to_tray", True)),
+        )
+        self._show_on_start = self._make_toggle(
+            lay, "启动时打开主窗口", "关闭后启动只留在系统托盘；下次启动生效。",
+            "ui.show_on_start", bool(sio.get_path(self._yaml, "ui.show_on_start", True)),
+        )
+        self._add_info_row(lay, "单实例保护", "重复启动只会唤醒已有窗口并退出，不会出现两个托盘图标。",
+                           Pill("已启用", "ok"))
+        self._idle = self._make_spin(
+            lay, "会话空闲超时", "opencode 会话多久没有活动后释放（秒）。",
+            10, 86400, int(sio.get_path(self._yaml, "opencode.idle_timeout_s", 300) or 300),
         )
 
+    # ── 外观 ────────────────────────────────────────────────────
+    def _build_appearance(self, lay: QVBoxLayout) -> None:
+        self._sec_head(lay, "外观", "浅色与深色两套主题；切换后界面立即原地换色，不重建窗口。")
+        self._group_label(lay, "主题")
+        _row, h = self._row(lay)
+        h.addWidget(self._row_text("颜色模式", "浅色为默认；深色按层级区分侧栏、画布与浮层。"), 1)
+        self._theme = SegmentedControl([("light", "浅色"), ("dark", "深色")])
+        self._theme.set_value(T.current_mode())
+        self._theme.changed.connect(self._on_theme_changed)
+        h.addWidget(self._theme, 0, Qt.AlignVCenter)
+        self._group_label(lay, "字体")
+        self._add_info_row(lay, "界面字体", "跟随系统无衬线（Segoe UI / 微软雅黑 UI）。",
+                           self._code_chip("系统默认"))
+        self._add_info_row(lay, "代码字体", "用于命令、会话 ID 与 Diff。", self._code_chip("Cascadia Mono"))
+
+    @staticmethod
+    def _code_chip(text: str) -> QLabel:
+        lb = QLabel(text)
+        lb.setFont(T.qfont(12, 400, T.MONO))
+        T.style(
+            lb,
+            lambda w: (
+                f"color: {T.TEXT_2}; background: {T.BG_SUBTLE}; border: 1px solid {T.LINE}; "
+                f"border-radius: 7px; padding: 4px 10px;"
+            ),
+        )
+        return lb
+
+    # ── 语音与路由 ──────────────────────────────────────────────
+    def _build_voice(self, lay: QVBoxLayout) -> None:
+        self._sec_head(lay, "语音与路由", "语音与打字共用同一条链路：自动分流 → Agent 执行 → 语音播报。")
+        self._tts_enabled = self._make_toggle(
+            lay, "语音播报回复", "用 MiMo 流式 TTS 边收边播；关闭后只显示文字。",
+            "tts.enabled", bool(sio.get_path(self._yaml, "tts.enabled", True)),
+        )
+        self._add_info_row(lay, "路由策略", "闲聊由 DeepSeek 直接回答；实时信息、文件与命令交给 opencode；界面操作交给电脑操控。",
+                           Pill("自动分流", "accent"))
+        self._add_field(lay, "hotkey.speak", "语音热键", "全局唤起聆听；活动时按 Esc 立即停止录音或播报。")
+        self._confirm_timeout = self._make_spin(
+            lay, "危险操作确认超时", "超时未答复按拒绝处理（秒）。",
+            1, 120, int(sio.get_path(self._yaml, "safety.confirm_timeout_s", 8) or 8),
+        )
+
+    # ── 模型服务 ────────────────────────────────────────────────
+    def _build_models(self, lay: QVBoxLayout) -> None:
+        self._sec_head(lay, "模型服务", "连接项与密钥写入 .env；模型名等写入 config/settings.yaml。")
+        self._group_label(lay, "LLM · 对话与视觉")
+        self._add_field(lay, "llm.model", "模型名", "默认 deepseek-flash，同时复用于电脑操控视觉识别。")
+        self._add_field(lay, "llm.base_url", "接口地址", "OpenAI 兼容的 /chat/completions 端点。")
+        self._group_label(lay, "TTS · 语音合成")
+        self._add_field(lay, "tts.model", "模型名", "小米 MiMo 流式语音合成模型。")
+        self._add_field(lay, "tts.base_url", "接口地址", "MiMo 兼容接口地址。")
+        self._add_field(lay, "tts.voice", "音色", "留空使用默认音色。", placeholder="留空 = 默认")
+        self._group_label(lay, "ASR · 语音识别")
+        self._add_field(lay, "asr.endpoint", "服务地址", "火山流式语音识别 2.0 的 WebSocket 地址。")
+        self._add_field(lay, "asr.resource_id", "Resource ID", "例如 volc.seedasr.sauc.duration。")
+
+        self._group_label(lay, "API 密钥（掩码显示）")
+        labels = {
+            "VOLC_ASR_API_KEY": "火山引擎语音识别",
+            "DEEPSEEK_API_KEY": "DeepSeek 对话与视觉",
+            "MIMO_API_KEY": "小米 MiMo 语音合成",
+        }
+        for key in sio.SECRET_KEYS:
+            val = self._env.get(key, "")
+            le = self._make_secret_field(lay, key, labels.get(key, ""), val,
+                                         placeholder="已配置" if val else "未配置")
+            self._secret_fields[key] = le
+
+    # ── Agent 接入 ──────────────────────────────────────────────
+    def _build_agents(self, lay: QVBoxLayout) -> None:
+        self._sec_head(lay, "Agent 接入", "对话侧与工作台共用本机 Agent 能力。")
+        self._add_field(lay, "opencode.base_url", "opencode 地址", "本机 opencode 后台服务地址（HTTP + SSE）。")
+        self._add_field(lay, "opencode.workdir", "工作目录", "Agent 执行任务的默认目录。")
+        self._add_info_row(lay, "电脑操控", "dsh-skydive；视觉模型复用 LLM 配置，按需启动 Node sidecar。",
+                           Pill("按需启动", "neutral"))
+        self._add_info_row(lay, "MCP server", "向 Claude Code、opencode 等工具提供 voicework_status / list_agents / speak。",
+                           self._code_chip("stdio"))
+
+    # ── 关于 ────────────────────────────────────────────────────
+    def _build_about(self, lay: QVBoxLayout) -> None:
+        self._sec_head(lay, "关于", "voicework 0.1.0 · 本地优先的桌面语音助手与 Agent 工作台。")
+        self._add_info_row(lay, "云端模型", "DeepSeek（对话与视觉）、火山 ASR、小米 MiMo TTS。", self._code_chip("3 类"))
+        self._add_info_row(lay, "本机能力", "opencode、dsh-skydive 电脑操控、PySide6 桌面外壳。", self._code_chip("本地"))
+        self._about_theme_chip = self._code_chip("当前 " + ("浅色" if T.current_mode() == "light" else "深色"))
+        T.bind(self._about_theme_chip, lambda w: w.setText("当前 " + ("浅色" if T.current_mode() == "light" else "深色")))
+        self._add_info_row(lay, "界面风格", "Codex 风格：中性表面、圆角卡片、浅色 / 深色双主题。",
+                           self._about_theme_chip)
+
+    # ── 字段工厂 ────────────────────────────────────────────────
     @staticmethod
     def _env_var_name(raw: Any) -> str:
         if isinstance(raw, str):
@@ -297,119 +438,148 @@ class SettingsPage(QWidget):
             return ""
         return self._env.get(var) or os.environ.get(var, "") or ""
 
-    def _add_field(self, parent_lay: QVBoxLayout, path: str, label: str, placeholder: str = "") -> QLineEdit:
-        """模型连接字段可编辑并读写 .env；其余字段读写 yaml 字面值。"""
+    def _add_field(self, parent_lay: QVBoxLayout, path: str, label: str, desc: str = "",
+                   placeholder: str = "") -> QLineEdit:
+        """连接字段读写 .env；其余字面值字段读写 yaml（保留 ${...} 占位符）。"""
         var = sio.MODEL_FIELD_ENV.get(path) or self._env_var_name(sio.get_path(self._yaml, path, ""))
         if var:
             self._env_vars[path] = var
             val = self._env.get(var) or sio.MODEL_FIELD_DEFAULTS.get(path, "")
-            le = self._make_field(parent_lay, label, val, placeholder=placeholder)
+            source = f".env → {var}"
         else:
             raw = sio.get_path(self._yaml, path, "")
-            le = self._make_field(parent_lay, label, str(raw or ""), placeholder=placeholder)
+            val = str(raw or "")
+            source = f"settings.yaml → {path}"
+        _row, h = self._row(parent_lay)
+        left = QWidget()
+        left.setStyleSheet("background: transparent; border: none;")
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(2)
+        lv.addWidget(_label(label, 14, 500, T.SANS, T.TEXT))
+        if desc:
+            lv.addWidget(_label(desc, 12.5, 400, T.SANS, T.TEXT_2, wrap=True))
+        lv.addWidget(_label(source, 11, 400, T.MONO, T.TEXT_3))
+        h.addWidget(left, 1)
+        le = QLineEdit(val)
+        le.setFixedHeight(32)
+        le.setFixedWidth(292)
+        T.bind(le, _style_line_edit)
+        if placeholder:
+            le.setPlaceholderText(placeholder)
+        le.editingFinished.connect(self._on_field_edited)
+        h.addWidget(le, 0, Qt.AlignVCenter)
         self._fields[path] = le
         return le
 
-    def _env_field_value(self, path: str, var: str) -> str:
-        return self._env.get(var) or sio.MODEL_FIELD_DEFAULTS.get(path, "")
-
-    def _render_env_fields(self) -> None:
-        for path, var in self._env_vars.items():
-            le = self._fields.get(path)
-            if le is None:
-                continue
-            le.setText(self._env_field_value(path, var))
-            le.setCursorPosition(0)
-
-    def _row(self, parent_lay: QVBoxLayout, label: str) -> tuple[QFrame, QHBoxLayout]:
-        row = QFrame()
-        row.setObjectName("FieldRow")
-        row.setStyleSheet(
-            f"QFrame#FieldRow {{ background: transparent; border: none; border-bottom: 1px solid {T.LINE_2}; }}"
-        )
-        h = QHBoxLayout(row)
-        h.setContentsMargins(0, 5, 0, 5)
-        h.setSpacing(12)
-        lb = _label(label, 13, 400, T.SANS, T.INK_2)
-        lb.setFixedWidth(132)
-        h.addWidget(lb, 0, Qt.AlignVCenter)
-        parent_lay.addWidget(row)
-        return row, h
-
-    def _make_field(self, parent_lay: QVBoxLayout, label: str, value: str,
-                    placeholder: str = "", mono: bool = False) -> QLineEdit:
-        _row, h = self._row(parent_lay, label)
+    def _make_secret_field(self, parent_lay: QVBoxLayout, key: str, label: str, value: str,
+                           placeholder: str = "") -> QLineEdit:
+        _row, h = self._row(parent_lay)
+        h.addWidget(self._row_text(key, label), 1)
         le = QLineEdit(value)
-        le.setFixedHeight(34)
-        pal = le.palette()
-        pal.setColor(QPalette.PlaceholderText, QColor(T.MUTED))
-        pal.setColor(QPalette.Text, QColor(T.INK))
-        le.setStyleSheet(self._field_qss(mono=mono))
-        if placeholder:
-            le.setPlaceholderText(placeholder)
-        le.setPalette(pal)
-        h.addWidget(le, 1)
+        le.setFixedHeight(32)
+        le.setFixedWidth(292)
+        le.setEchoMode(QLineEdit.Password)
+        T.bind(le, _style_line_edit)
+        le.setPlaceholderText(placeholder)
+        le.editingFinished.connect(self._on_field_edited)
+        h.addWidget(le, 0, Qt.AlignVCenter)
         return le
 
-    def _make_spin(self, parent_lay: QVBoxLayout, label: str, lo: int, hi: int, val: int) -> QSpinBox:
-        _row, h = self._row(parent_lay, label)
+    def _make_spin(self, parent_lay: QVBoxLayout, title: str, desc: str, lo: int, hi: int, val: int) -> QSpinBox:
+        _row, h = self._row(parent_lay)
+        h.addWidget(self._row_text(title, desc), 1)
         sp = QSpinBox()
         sp.setButtonSymbols(QAbstractSpinBox.NoButtons)
         sp.setRange(lo, hi)
         sp.setValue(val)
-        sp.setFixedHeight(34)
-        sp.setStyleSheet(self._field_qss())
-        h.addWidget(sp, 1)
+        sp.setFixedHeight(32)
+        sp.setFixedWidth(110)
+        sp.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        T.style(sp, lambda w: _input_qss(mono=True) + " QSpinBox { padding-right: 10px; }")
+        sp.valueChanged.connect(self._on_spin_changed)
+        h.addWidget(sp, 0, Qt.AlignVCenter)
         return sp
 
-    def _make_toggle(self, parent_lay: QVBoxLayout, text: str, path: str, checked: bool) -> ToggleSwitch:
-        row = QFrame()
-        row.setObjectName("FieldRow")
-        row.setStyleSheet(
-            f"QFrame#FieldRow {{ background: transparent; border: none; border-bottom: 1px solid {T.LINE_2}; }}"
-        )
-        h = QHBoxLayout(row)
-        h.setContentsMargins(0, 11, 0, 11)
-        h.setSpacing(16)
-        tx = QVBoxLayout()
-        tx.setContentsMargins(0, 0, 0, 0)
-        tx.setSpacing(2)
-        tx.addWidget(_label(text, 14, 600, T.SANS, T.INK))
-        tx.addWidget(_label(path, 12, 400, T.MONO, T.MUTED))
-        h.addLayout(tx, 1)
+    def _make_toggle(self, parent_lay: QVBoxLayout, title: str, desc: str, path: str, checked: bool) -> ToggleSwitch:
+        _row, h = self._row(parent_lay)
+        h.addWidget(self._row_text(title, desc), 1)
         sw = ToggleSwitch()
         sw.setChecked(checked)
+        sw.toggled.connect(self._on_toggle_changed)
         h.addWidget(sw, 0, Qt.AlignVCenter)
-        parent_lay.addWidget(row)
         return sw
+
+    # ── 自动保存触发 ────────────────────────────────────────────
+    def _on_field_edited(self) -> None:
+        if not self._loading:
+            self._auto_save()
+
+    def _on_spin_changed(self, *_args) -> None:
+        if not self._loading:
+            self._save_timer.start()
+
+    def _on_toggle_changed(self, *_args) -> None:
+        if not self._loading:
+            self._save_timer.stop()
+            self._auto_save()
+
+    def _on_theme_changed(self, _key: str) -> None:
+        if self._loading:
+            return
+        self._save_timer.stop()
+        self._auto_save()
+
+    def _auto_save(self) -> None:
+        if self._loading:
+            return
+        self._on_save()
 
     # ── 数据 ────────────────────────────────────────────────────
     def reload(self) -> None:
-        self._yaml = sio.load_yaml_raw()
-        self._env = sio.load_env_values()
-        for path, le in self._fields.items():
-            if path in self._env_vars:
-                continue
-            cur = sio.get_path(self._yaml, path, "")
-            le.setText(str(cur or ""))
-        self._render_env_fields()
-        self._idle.setValue(int(sio.get_path(self._yaml, "opencode.idle_timeout_s", 300) or 300))
-        self._confirm_timeout.setValue(int(sio.get_path(self._yaml, "safety.confirm_timeout_s", 8) or 8))
-        self._close_to_tray.setChecked(bool(sio.get_path(self._yaml, "ui.close_to_tray", True)))
-        self._show_on_start.setChecked(bool(sio.get_path(self._yaml, "ui.show_on_start", True)))
-        self._tts_enabled.setChecked(bool(sio.get_path(self._yaml, "tts.enabled", True)))
-        for key, le in self._secret_fields.items():
-            val = self._env.get(key, "")
-            le.setText(val)
-            le.setPlaceholderText("已配置" if val else "未配置")
+        self._loading = True
+        try:
+            self._save_timer.stop()
+            self._yaml = sio.load_yaml_raw()
+            self._env = sio.load_env_values()
+            for path, le in self._fields.items():
+                if path in self._env_vars:
+                    continue
+                cur = sio.get_path(self._yaml, path, "")
+                le.setText(str(cur or ""))
+            for path, var in self._env_vars.items():
+                le = self._fields.get(path)
+                if le is None:
+                    continue
+                le.setText(self._env.get(var) or sio.MODEL_FIELD_DEFAULTS.get(path, ""))
+                le.setCursorPosition(0)
+            self._idle.setValue(int(sio.get_path(self._yaml, "opencode.idle_timeout_s", 300) or 300))
+            self._confirm_timeout.setValue(int(sio.get_path(self._yaml, "safety.confirm_timeout_s", 8) or 8))
+            self._close_to_tray.setChecked(bool(sio.get_path(self._yaml, "ui.close_to_tray", True)))
+            self._show_on_start.setChecked(bool(sio.get_path(self._yaml, "ui.show_on_start", True)))
+            self._tts_enabled.setChecked(bool(sio.get_path(self._yaml, "tts.enabled", True)))
+            self._theme.set_value(T.normalize_mode(sio.get_path(self._yaml, "ui.theme", T.current_mode())))
+            for key, le in self._secret_fields.items():
+                val = self._env.get(key, "")
+                le.setText(val)
+                le.setPlaceholderText("已配置" if val else "未配置")
+        finally:
+            self._loading = False
 
     def _on_reset(self) -> None:
         self.reload()
-        self._status.setStyleSheet(f"color: {T.BLUE_DEEP}; background: transparent;")
-        self._status.setText("已恢复当前值")
-        QTimer.singleShot(2000, lambda: self._status.setText(""))
+        self._show_status("已恢复当前值", "ok")
+
+    def _show_status(self, text: str, tone: str = "ok") -> None:
+        key = "OK" if tone == "ok" else "ERR"
+        T.style(self._status, lambda w, key=key: f"color: {T.c(key)}; background: transparent; border: none;")
+        self._status.setText(text)
+        if tone == "ok":
+            QTimer.singleShot(2000, lambda: self._status.setText(""))
 
     def _on_save(self) -> None:
+        if self._loading:
+            return
         self._yaml = sio.load_yaml_raw()
         # 1) 模型连接字段 + 密钥 → .env（空值不覆盖已有值）
         env_updates: dict[str, str] = {}
@@ -427,8 +597,7 @@ class SettingsPage(QWidget):
         try:
             sio.save_env_values(env_updates)
         except Exception as e:  # noqa: BLE001
-            self._status.setStyleSheet(f"color: {T.RED_DEEP}; background: transparent;")
-            self._status.setText(f".env 保存失败: {e}")
+            self._show_status(f".env 保存失败: {e}", "err")
             return
         # 2) 字面值字段 → yaml（保留 ${...} 占位符）
         for path, le in self._fields.items():
@@ -442,6 +611,7 @@ class SettingsPage(QWidget):
         sio.set_path(self._yaml, "safety.confirm_timeout_s", int(self._confirm_timeout.value()))
         sio.set_path(self._yaml, "ui.close_to_tray", bool(self._close_to_tray.isChecked()))
         sio.set_path(self._yaml, "ui.show_on_start", bool(self._show_on_start.isChecked()))
+        sio.set_path(self._yaml, "ui.theme", self._theme.value() or T.current_mode())
         sio.set_path(self._yaml, "tts.enabled", bool(self._tts_enabled.isChecked()))
         # 3) 根据预设/自定义同步 provider
         merged_env = dict(self._env)
@@ -454,210 +624,167 @@ class SettingsPage(QWidget):
         try:
             sio.save_yaml_raw(self._yaml)
         except Exception as e:  # noqa: BLE001
-            self._status.setStyleSheet(f"color: {T.RED_DEEP}; background: transparent;")
-            self._status.setText(f"保存失败: {e}")
+            self._show_status(f"保存失败: {e}", "err")
             return
         import datetime
 
-        self._status.setStyleSheet(f"color: {T.BLUE_DEEP}; background: transparent;")
-        self._status.setText("已保存 / " + datetime.datetime.now().strftime("%H:%M"))
-        QTimer.singleShot(2000, lambda: self._status.setText(""))
+        self._show_status("已自动保存 / " + datetime.datetime.now().strftime("%H:%M"), "ok")
         if self._on_saved:
             self._on_saved()
         self.saved.emit()
 
 
-# ── 关于页 ────────────────────────────────────────────────────
+# ══ 关于页 ══════════════════════════════════════════════════════
 class AboutPage(QWidget):
+    _ROWS: list[tuple[str, str]] = [
+        ("界面框架", "PySide6 (Qt 6)"),
+        ("语音识别", "火山豆包流式 ASR 2.0"),
+        ("意图与闲聊", "DeepSeek / 关闭思考"),
+        ("桌面执行", "本机 opencode / SSE"),
+        ("语音播报", "MiMo TTS / 边收边播"),
+        ("电脑操控", "dsh-skydive / 视觉 LLM + 原生桥"),
+        ("配置文件", "config/settings.yaml"),
+        ("密钥文件", ".env（只写密钥）"),
+        ("历史记录", "data/history.jsonl"),
+        ("界面行为", "ui.close_to_tray / ui.show_on_start / ui.theme"),
+    ]
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("AboutPage")
-        self.setAutoFillBackground(True)
-        inner = QWidget()
-        il = QVBoxLayout(inner)
-        il.setContentsMargins(0, 0, 0, 0)
-        il.setSpacing(0)
+        T.bg(self, "BG")
+        host, il = _centered_host(720)
 
-        # 首屏：徽章 + 大标题 + 说明
-        hero = QFrame()
-        hero.setObjectName("AboutHero")
-        hero.setStyleSheet(
-            f"QFrame#AboutHero {{ background: transparent; border: none; border-bottom: 1px solid {T.INK}; }}"
-        )
-        hv = QVBoxLayout(hero)
-        hv.setContentsMargins(0, 0, 0, 24)
-        hv.setSpacing(0)
-        badge = QFrame()
-        badge.setObjectName("AboutBadge")
-        badge.setStyleSheet(
-            f"QFrame#AboutBadge {{ border: 1px solid {T.INK}; background: transparent; }}"
-        )
-        bl = QHBoxLayout(badge)
-        bl.setContentsMargins(12, 0, 12, 0)
-        bl.setSpacing(8)
-        sq = QLabel()
-        sq.setFixedSize(9, 9)
-        sq.setStyleSheet(f"background: {T.RED}; border: none;")
-        bl.addWidget(sq, 0, Qt.AlignVCenter)
-        bl.addWidget(_label("voice&work 0.1.0", 13, 500, T.SANS, T.INK), 0, Qt.AlignVCenter)
-        badge.setFixedHeight(30)
-        badge.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-        hv.addWidget(badge, 0, Qt.AlignLeft)
-        hv.addSpacing(14)
-        hv.addWidget(_label("说出来，它就去做。", 52, 900, T.SERIF_BLACK, T.INK))
-        hv.addSpacing(12)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(10)
+        top.addWidget(GeomMark(28), 0, Qt.AlignVCenter)
+        name = _label("voicework", 16, 650, T.SANS, T.TEXT)
+        top.addWidget(name, 0, Qt.AlignVCenter)
+        ver = Pill("0.1.0", "neutral")
+        top.addWidget(ver, 0, Qt.AlignVCenter)
+        top.addStretch(1)
+        il.addLayout(top)
+        il.addSpacing(22)
+
+        il.addWidget(_label("说出来，它就去做。", 30, 620, T.SANS, T.TEXT))
         para = _label(
-            "本地优先的 Windows 语音助手：按 Ctrl+Alt+Space 说一句，识别、判断、执行、播报在一张小桌面上完成。"
-            "回答得了的直接说给你听，要动手的交给本机 opencode 去做。",
-            15, 400, T.SANS, T.INK_2, wrap=True,
+            "本地优先的 Windows 语音助手：按 Ctrl+Alt+Space 说一句，识别、判断、执行、播报在一张桌面上完成。"
+            "能直接回答的就直接说给你听，要动手的交给本机 opencode 或电脑操控。",
+            14.5, 400, T.SANS, T.TEXT_2, wrap=True,
         )
-        para.setMaximumWidth(680)
-        para.setStyleSheet(f"color: {T.INK_2}; background: transparent; line-height: 1.8;")
-        hv.addWidget(para)
-        il.addWidget(hero)
-        il.addSpacing(26)
+        para.setContentsMargins(0, 10, 0, 8)
+        il.addWidget(para)
 
-        # 两栏：运行方式 / 本机数据
-        cols = QHBoxLayout()
-        cols.setContentsMargins(0, 0, 0, 0)
-        cols.setSpacing(46)
-        cols.setAlignment(Qt.AlignTop)
-        left, lv = self._about_col(
-            "运行方式",
-            [
-                ("界面框架", "PySide6 (Qt 6)"),
-                ("语音识别", "火山豆包流式 ASR 2.0"),
-                ("意图与闲聊", "DeepSeek / 关闭思考"),
-                ("桌面执行", "本机 opencode / SSE"),
-                ("播报", "MiMo TTS / 边收边播"),
-                ("视觉定位", "Qwen3-VL / 0–999 归一化"),
-            ],
-        )
-        right, rv = self._about_col(
-            "本机数据",
-            [
-                ("配置文件", "config/settings.yaml"),
-                ("密钥文件", ".env（只写密钥）"),
-                ("历史记录", "data/history.jsonl"),
-                ("界面行为", "ui.close_to_tray / ui.show_on_start"),
-                ("Agent 接入", "Agent 页管理 MCP"),
-                ("版本", "0.1.0"),
-            ],
-        )
-        cols.addWidget(left, 1)
-        cols.addWidget(right, 1)
-        il.addLayout(cols)
+        grid = QHBoxLayout()
+        grid.setContentsMargins(0, 18, 0, 0)
+        grid.setSpacing(40)
+        grid.setAlignment(Qt.AlignTop)
+        for start, end in ((0, 6), (6, 10)):
+            col = QVBoxLayout()
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(0)
+            for k, v in self._ROWS[start:end]:
+                row = QFrame()
+                T.style(row, lambda w: f"QFrame {{ background: transparent; border: none; border-bottom: 1px solid {T.LINE}; }}")
+                rh = QHBoxLayout(row)
+                rh.setContentsMargins(0, 11, 0, 11)
+                rh.setSpacing(12)
+                kl = _label(k, 13.5, 400, T.SANS, T.TEXT_2)
+                kl.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                rh.addWidget(kl, 0, Qt.AlignVCenter)
+                rh.addStretch(1)
+                vl = _label(v, 12.5, 400, T.MONO, T.TEXT)
+                vl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                rh.addWidget(vl, 0, Qt.AlignVCenter)
+                col.addWidget(row)
+            grid.addLayout(col, 1)
+        il.addLayout(grid)
 
-        # 底部：全局听写 + 键帽
         kbd = QFrame()
-        kbd.setObjectName("AboutKbd")
-        kbd.setStyleSheet(
-            f"QFrame#AboutKbd {{ background: transparent; border: none; border-top: 2px solid {T.INK}; }}"
-        )
+        T.style(kbd, lambda w: f"QFrame {{ background: transparent; border: none; border-top: 1px solid {T.LINE}; }}")
         kl = QHBoxLayout(kbd)
-        kl.setContentsMargins(0, 14, 0, 0)
-        kl.setSpacing(16)
+        kl.setContentsMargins(0, 16, 0, 0)
+        kl.setSpacing(12)
         kt = QVBoxLayout()
         kt.setContentsMargins(0, 0, 0, 0)
         kt.setSpacing(2)
-        kt.addWidget(_label("全局听写", 14, 600, T.SANS, T.INK))
-        kt.addWidget(_label("说完一句自动停下；按 Esc 打断播报与 opencode 任务", 13, 400, T.SANS, T.MUTED))
+        kt.addWidget(_label("全局听写", 14, 500, T.SANS, T.TEXT))
+        kt.addWidget(_label("说完一句自动停下；按 Esc 打断播报与 opencode 任务。", 12.5, 400, T.SANS, T.TEXT_2))
         kl.addLayout(kt, 1)
-        keys = QHBoxLayout()
-        keys.setContentsMargins(0, 0, 0, 0)
-        keys.setSpacing(6)
         for k in ("Ctrl", "Alt", "Space"):
             kc = QLabel(k)
             kc.setFont(T.qfont(12, 400, T.MONO))
-            kc.setStyleSheet(
-                f"color: {T.INK}; border: 1px solid {T.INK}; padding: 4px 10px; background: transparent;"
+            T.style(
+                kc,
+                lambda w: (
+                    f"color: {T.TEXT_2}; background: {T.BG_SUBTLE}; border: 1px solid {T.LINE}; "
+                    f"border-radius: 6px; padding: 4px 9px;"
+                ),
             )
-            keys.addWidget(kc, 0, Qt.AlignVCenter)
-        kl.addLayout(keys)
-        kbd.setContentsMargins(0, 0, 0, 0)
-        kv = QVBoxLayout()
-        kv.setContentsMargins(0, 28, 0, 0)
-        kv.setSpacing(0)
-        kv.addWidget(kbd)
-        il.addLayout(kv)
+            kl.addWidget(kc, 0, Qt.AlignVCenter)
+        kw = QVBoxLayout()
+        kw.setContentsMargins(0, 24, 0, 0)
+        kw.addWidget(kbd)
+        il.addLayout(kw)
         il.addStretch(1)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-        root.addWidget(_scroll_page(inner))
-
-    @staticmethod
-    def _about_col(title: str, rows: list[tuple[str, str]]) -> tuple[QWidget, QVBoxLayout]:
-        box, v = _group(title)
-        for k, val in rows:
-            row = QFrame()
-            row.setObjectName("AboutRow")
-            row.setStyleSheet(
-                f"QFrame#AboutRow {{ background: transparent; border: none; border-bottom: 1px solid {T.LINE_2}; }}"
-            )
-            h = QHBoxLayout(row)
-            h.setContentsMargins(0, 10, 0, 10)
-            h.setSpacing(16)
-            h.addWidget(_label(k, 14, 400, T.SANS, T.MUTED), 0, Qt.AlignVCenter)
-            h.addStretch(1)
-            vl = _label(val, 13, 400, T.MONO, T.INK)
-            vl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            h.addWidget(vl, 0, Qt.AlignVCenter)
-            v.addWidget(row)
-        return box, v
+        root.addWidget(_scroll_area(host, "AboutScroll"))
 
 
-# ── Agent 页 ──────────────────────────────────────────────────
+# ══ Agent 接入页 ════════════════════════════════════════════════
 class AgentsPage(QWidget):
     """本机 agent 接入管理：探测 + 状态 + 接入 voicework MCP（确认后写入，自动备份）。"""
 
     def __init__(self, on_reprobe: Callable[[], None] | None = None, parent=None):
         super().__init__(parent)
         self.setObjectName("AgentsPage")
-        self.setAutoFillBackground(True)
+        T.bg(self, "BG")
         self._on_reprobe = on_reprobe
         self._cards: dict[str, dict] = {}
         self._infos: dict[str, Any] = {}
+        self._rows_lay: QVBoxLayout | None = None
 
-        inner = QWidget()
-        il = QVBoxLayout(inner)
-        il.setContentsMargins(0, 0, 0, 0)
-        il.setSpacing(0)
-        il.addWidget(_page_header(
-            "Agent",
-            "本机已安装的 coding agent 与 voice&work 接入状态（含 Claude、Gemini、Copilot、Hermes、"
-            "Kimi Code、CodeBuddy、Qwen、Qoder、iFlow、TRAE、WorkBuddy、MiniMax Code、DeepSeek Harness、ZCode 等）。"
+        host, il = _centered_host(960, margin_h=36)
+        il.addWidget(_label("Agent 接入", 24, 620, T.SANS, T.TEXT))
+        desc = _label(
+            "本机已安装的 coding agent 与 voice&work 接入状态（含 Claude、Gemini、Copilot、Hermes、Kimi Code、"
+            "CodeBuddy、Qwen、Qoder、iFlow、TRAE、WorkBuddy、MiniMax Code、DeepSeek Harness、ZCode 等）。"
             "接入后 voice&work 会作为 MCP server 出现在它们里。",
-        ))
-        il.addSpacing(14)
-        self._cc = _label("", 12, 400, T.MONO, T.MUTED, wrap=True)
+            13.5, 400, T.SANS, T.TEXT_2, wrap=True,
+        )
+        desc.setContentsMargins(0, 8, 0, 0)
+        il.addWidget(desc)
+        self._cc = _label("", 12, 400, T.MONO, T.TEXT_3, wrap=True)
+        self._cc.setContentsMargins(0, 10, 0, 0)
         il.addWidget(self._cc)
         il.addSpacing(14)
 
-        self._list_box = QVBoxLayout()
-        self._list_box.setContentsMargins(0, 0, 0, 0)
-        self._list_box.setSpacing(0)
-        il.addLayout(self._list_box)
-
-        self._reprobe = QPushButton("重新探测")
-        self._reprobe.setObjectName("GhostButton")
-        self._reprobe.setCursor(Qt.PointingHandCursor)
-        self._reprobe.setFixedHeight(36)
-        self._reprobe.setStyleSheet(
-            f"QPushButton#GhostButton {{ background: transparent; color: {T.INK}; border: 1px solid {T.INK}; "
-            f"padding: 0 16px; font-family: '{T.SANS}'; font-size: 13px; font-weight: 600; }}"
-            f"QPushButton#GhostButton:hover {{ background: {T.PAPER_2}; }}"
+        self._card = QFrame()
+        self._card.setObjectName("AgentCard")
+        T.style(
+            self._card,
+            lambda w: f"QFrame#AgentCard {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE}; border-radius: 14px; }}",
         )
+        self._list_box = QVBoxLayout(self._card)
+        self._list_box.setContentsMargins(0, 2, 0, 2)
+        self._list_box.setSpacing(0)
+        il.addWidget(self._card)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 16, 0, 0)
+        self._reprobe = _ghost_btn("重新探测", 32)
         self._reprobe.clicked.connect(self._on_reprobe_clicked)
-        il.addSpacing(18)
-        il.addWidget(self._reprobe, 0, Qt.AlignLeft)
+        row.addWidget(self._reprobe, 0)
+        row.addStretch(1)
+        il.addLayout(row)
         il.addStretch(1)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-        root.addWidget(_scroll_page(inner))
+        root.addWidget(_scroll_area(host, "AgentsScroll"))
 
     def _on_reprobe_clicked(self) -> None:
         if self._on_reprobe:
@@ -668,7 +795,10 @@ class AgentsPage(QWidget):
         while self._list_box.count():
             it = self._list_box.takeAt(0)
             if it.widget():
-                it.widget().deleteLater()
+                w = it.widget()
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
         self._cards.clear()
         self._infos = {a.key: a for a in infos}
 
@@ -678,28 +808,40 @@ class AgentsPage(QWidget):
         else:
             self._cc.setText("CC Switch：未检测到（%USERPROFILE%\\.cc-switch）")
 
-        for a in infos:
+        if not infos:
+            empty = _label("未探测到可管理的 Agent。", 13, 400, T.SANS, T.TEXT_3)
+            empty.setContentsMargins(16, 14, 16, 14)
+            self._list_box.addWidget(empty)
+            return
+
+        for i, a in enumerate(infos):
             row = QFrame()
             row.setObjectName("AgentRow")
-            row.setStyleSheet(
-                f"QFrame#AgentRow {{ background: transparent; border: none; border-bottom: 1px solid {T.LINE_2}; }}"
+            is_last = i == len(infos) - 1
+            T.style(
+                row,
+                lambda w, last=is_last: (
+                    "QFrame#AgentRow {{ background: transparent; border: none; "
+                    + ("" if last else f"border-bottom: 1px solid {T.LINE};")
+                    + " }}"
+                ),
             )
             h = QHBoxLayout(row)
-            h.setContentsMargins(0, 12, 0, 12)
+            h.setContentsMargins(16, 11, 14, 11)
             h.setSpacing(14)
 
             name_w = QWidget()
-            name_w.setFixedWidth(180)
+            name_w.setFixedWidth(188)
+            name_w.setStyleSheet("background: transparent; border: none;")
             nv = QVBoxLayout(name_w)
             nv.setContentsMargins(0, 0, 0, 0)
             nv.setSpacing(2)
-            nv.addWidget(_label(a.name, 14, 600, T.SANS, T.INK if a.installed else T.MUTED))
+            nv.addWidget(_label(a.name, 13.5, 600, T.SANS, T.TEXT if a.installed else T.TEXT_2))
             status_txt = "已安装" if a.installed else "未安装"
             vendor = getattr(a, "vendor", "")
             if vendor:
                 status_txt = f"{vendor} · {status_txt}"
-            nv.addWidget(_label(status_txt, 12, 400, T.MONO,
-                                T.BLUE_DEEP if a.installed else T.MUTED))
+            nv.addWidget(_label(status_txt, 11.5, 400, T.SANS, T.TEXT_3))
             h.addWidget(name_w, 0, Qt.AlignVCenter)
 
             exe = a.exe or "—"
@@ -709,46 +851,22 @@ class AgentsPage(QWidget):
             desc_txt = f"{exe} / {cfg_note}"
             if a.voicework_connected:
                 desc_txt += " / 已接入 voice&work"
-            desc = _label(desc_txt, 12, 400, T.MONO, T.MUTED, wrap=True)
+            desc = _label(desc_txt, 11.5, 400, T.MONO, T.TEXT_3, wrap=True)
             h.addWidget(desc, 1, Qt.AlignVCenter)
 
-            btn = QPushButton()
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setFixedHeight(32)
-            btn.setMinimumWidth(88)
-            mode = "primary"
             if not a.installed:
-                btn.setText("未安装")
+                btn = _ghost_btn("未安装", 30)
                 btn.setEnabled(False)
-                mode = "disabled"
             elif a.key not in SUPPORTED_MCP_AGENTS:
-                btn.setText("暂不支持")
+                btn = _ghost_btn("暂不支持", 30)
                 btn.setEnabled(False)
-                mode = "disabled"
             elif a.voicework_connected:
-                btn.setText("移除")
-                mode = "ghost"
+                btn = _ghost_btn("移除", 30)
+                btn.setCursor(Qt.PointingHandCursor)
+                btn.clicked.connect(lambda _=False, key=a.key: self._toggle(key))
             else:
-                btn.setText("接入")
-                mode = "primary"
-            if mode == "primary":
-                btn.setStyleSheet(
-                    f"QPushButton {{ background: {T.INK}; color: {T.PAPER}; border: none; padding: 0 16px; "
-                    f"font-family: '{T.SANS}'; font-size: 13px; font-weight: 600; }}"
-                    f"QPushButton:hover {{ background: {T.RED_DEEP}; }}"
-                )
-            elif mode == "ghost":
-                btn.setStyleSheet(
-                    f"QPushButton {{ background: transparent; color: {T.INK}; border: 1px solid {T.INK}; "
-                    f"padding: 0 16px; font-family: '{T.SANS}'; font-size: 13px; font-weight: 600; }}"
-                    f"QPushButton:hover {{ background: {T.PAPER_2}; }}"
-                )
-            else:
-                btn.setStyleSheet(
-                    f"QPushButton {{ background: transparent; color: {T.MUTED}; border: 1px solid {T.LINE}; "
-                    f"padding: 0 16px; font-family: '{T.SANS}'; font-size: 13px; }}"
-                )
-            if a.installed and a.key in SUPPORTED_MCP_AGENTS:
+                btn = _primary_btn("接入", 30)
+                btn.setCursor(Qt.PointingHandCursor)
                 btn.clicked.connect(lambda _=False, key=a.key: self._toggle(key))
             h.addWidget(btn, 0, Qt.AlignVCenter)
 

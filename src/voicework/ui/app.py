@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -14,8 +16,10 @@ from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
 from ..agent.events import EventBus
-from ..hotkey import GlobalHotkey
+from ..hotkey import GlobalEscHotkey, GlobalHotkey
 from ..settings import load_settings
+from ..single_instance import SingleInstanceGuard
+from . import theme as T
 from .bridge import EventBridge
 from .controller import HudController
 from .hud import HudWindow
@@ -24,13 +28,21 @@ from .tray import TrayIcon
 
 
 class VoiceworkApp:
-    def __init__(self, self_test: bool = False):
+    def __init__(self, self_test: bool = False, single_instance=None):
         self._self_test = self_test
+        self._single_instance = single_instance
         self._write_boot("QApplication 创建前")
         self._app = QApplication(sys.argv)
         self._app.setQuitOnLastWindowClosed(False)
         self._app.setApplicationName("voicework")
         self._write_boot("QApplication 创建后")
+        # 单实例守卫：首个实例在本地管道上监听重复启动实例发来的唤起请求
+        if self._single_instance is not None:
+            try:
+                ok = self._single_instance.start_server(self._on_instance_message)
+                self._write_boot(f"单实例管道监听: {ok}")
+            except Exception as e:  # noqa: BLE001
+                self._write_boot(f"单实例管道启动失败: {type(e).__name__}: {e}")
 
         # 托盘图标必须先创建并 show，App 才在托盘区可见
         self._write_boot("创建托盘前")
@@ -50,6 +62,15 @@ class VoiceworkApp:
             print("[voicework] 警告：托盘图标未能显示")
 
         self._settings = load_settings()
+        T.set_mode(str((self._settings.get("ui") or {}).get("theme") or "light"))
+        self._applied_theme = T.current_mode()
+        # 对话输入卡片：当前会话偏好（工作区 / 路由 / 对话模型 / Agent 模型）与新建草稿默认值
+        from ..chat_prefs import defaults_from_settings, normalize_prefs
+
+        self._draft_prefs = normalize_prefs(defaults_from_settings(self._settings), self._settings)
+        self._current_prefs = dict(self._draft_prefs)
+        self._chat_cfg_sig = json.dumps(self._settings.get("chat") or {}, sort_keys=True, ensure_ascii=False, default=str)
+        self._last_page = "workbench"
         self._bus = EventBus()
         self._runtime = None
         self._pending_status = None
@@ -90,6 +111,11 @@ class VoiceworkApp:
         self._hotkey_spec = hotkey_spec
         self._hotkey.pressed.connect(self.start_listening)
         self._hotkey.start()
+
+        # 全局 Esc：只在语音 / 任务活动期间注册，空闲即注销（不抢占其它程序的 Esc）
+        self._esc_hotkey = GlobalEscHotkey()
+        self._esc_hotkey.pressed.connect(self._on_esc_pressed)
+        self._esc_hotkey.start()
 
         # 主窗口（点托盘打开；启动不弹）
         self._tray.activated.connect(self._on_tray_activated)
@@ -148,25 +174,63 @@ class VoiceworkApp:
         self._open_main_window("settings")
 
     # ── 主窗口 ──────────────────────────────────────────────────
-    def _open_main_window(self, page: str = "workbench") -> None:
-        if self._main_window is None:
-            from .main_window import MainWindow
+    def _wire_main_window(self, mw) -> None:
+        if self._workbench_bridge is not None:
+            self._workbench_bridge.eventReceived.connect(mw._workbench_page.on_orchestrator_event)
+        mw.set_close_to_tray(bool(self._settings.get("ui", {}).get("close_to_tray", True)))
+        mw._chat.submitted.connect(self._on_chat_submit)
+        mw.listenRequested.connect(self.start_listening)
+        mw.stopRequested.connect(self.stop_listening)
+        mw.settingsSaved.connect(self._on_config_changed)
+        mw.conversationSelected.connect(self._on_select_conversation)
+        mw.newConversationRequested.connect(self._on_new_conversation)
+        mw.conversationRetractRequested.connect(self._on_retract_chat_turn)
+        mw.conversationReassignRequested.connect(self._on_reassign_chat_turn)
+        mw.conversationPrefsChanged.connect(self._on_chat_prefs_changed)
+        mw.conversationPrefsMenuOpening.connect(self._on_chat_prefs_menu_opening)
+        mw.modelsManageRequested.connect(self._on_manage_models)
+        mw.set_device_state(*self._last_state)
 
-            self._main_window = MainWindow(workbench=(self._workbench_store, self._workbench_orch))
-            if self._workbench_bridge is not None:
-                self._workbench_bridge.eventReceived.connect(self._main_window._workbench_page.on_orchestrator_event)
-            self._main_window.set_close_to_tray(
-                bool(self._settings.get("ui", {}).get("close_to_tray", True))
-            )
-            self._main_window._chat.submitted.connect(self._on_chat_submit)
-            self._main_window.listenRequested.connect(self.start_listening)
-            self._main_window.stopRequested.connect(self.stop_listening)
-            self._main_window.settingsSaved.connect(self._on_config_changed)
-            self._main_window.conversationSelected.connect(self._on_select_conversation)
-            self._main_window.newConversationRequested.connect(self._on_new_conversation)
-            self._main_window.conversationRetractRequested.connect(self._on_retract_chat_turn)
-            self._main_window.conversationReassignRequested.connect(self._on_reassign_chat_turn)
-            self._main_window.set_device_state(*self._last_state)
+    def _create_main_window(self, page: str, active_thread=None, insp_open: bool = True, history=None):
+        from .main_window import MainWindow
+
+        mw = MainWindow(
+            history=history,
+            workbench=(self._workbench_store, self._workbench_orch),
+            active_thread=active_thread, page=page, insp_open=insp_open,
+        )
+        self._wire_main_window(mw)
+        return mw
+
+    def _open_main_window(self, page: str = "workbench") -> None:
+        # 主题可能在主窗口关闭期间被改写；打开前先同步
+        want = T.normalize_mode(str((self._settings.get("ui") or {}).get("theme") or "light"))
+        if want != T.current_mode():
+            T.set_mode(want)
+            self._applied_theme = want
+            if self._main_window is not None:
+                try:
+                    self._main_window.apply_theme()
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                self._hud.refresh_theme()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                from .tray import make_tray_icon
+
+                self._tray.setIcon(make_tray_icon())
+            except Exception:  # noqa: BLE001
+                pass
+        if self._main_window is None:
+            self._main_window = self._create_main_window(page)
+        try:
+            self._main_window._chat.set_prefs(self._current_prefs)
+        except Exception:  # noqa: BLE001
+            pass
+        self._refresh_chat_options()
+        self._last_page = page
         self._main_window.show_page(page)
         self._main_window.show()
         self._main_window.raise_()
@@ -176,26 +240,191 @@ class VoiceworkApp:
     def _on_tray_activated(self, reason) -> None:
         from PySide6.QtWidgets import QSystemTrayIcon
 
-        if reason == QSystemTrayIcon.DoubleClick:
+        # 单击（Trigger）或双击都打开主窗口，方便从托盘找回隐藏的窗口
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             self._open_main_window("chat")
+
+    def _on_hidden_to_tray(self) -> None:
+        """主窗口隐藏到托盘：静默处理，不弹系统通知气泡。"""
+        return
+
+    def _on_instance_message(self, msg: str) -> None:
+        """重复启动的实例被单实例守卫拦截后，通过本地管道通知：把已有主窗口叫到前台。"""
+        page = "workbench"
+        if msg.startswith("show:"):
+            cand = msg.split(":", 1)[1].strip()
+            if cand in ("workbench", "chat", "agents", "settings", "about"):
+                page = cand
+        try:
+            self._open_main_window(page)
+            if self._main_window is not None and self._main_window.isMinimized():
+                self._main_window.showNormal()
+        except Exception:
+            pass
+        try:
+            self._tray.showMessage(
+                "voice&work",
+                "voice&work 已在运行，已切换到现有窗口（不会重复启动）。",
+                self._tray.MessageIcon.Information, 2500,
+            )
+        except Exception:
+            pass
 
     def _on_history_saved(self, entry) -> None:
         if self._main_window is not None and isinstance(entry, dict):
             self._main_window.append_live(entry)
 
     def _on_state_changed(self, state: str, detail: str) -> None:
-        """语音运行时状态 → 主窗口几何装置 / 状态栏。"""
+        """语音运行时状态 → 主窗口几何装置 / 状态栏；活动期间武装全局 Esc 急停。"""
         self._last_state = (state, detail)
+        esc = getattr(self, "_esc_hotkey", None)
+        if esc is not None:
+            esc.set_armed(state in ("listening", "thinking", "acting", "speaking"))
         if self._main_window is not None:
             self._main_window.set_device_state(state, detail)
+
+    def _on_esc_pressed(self) -> None:
+        """活动期间（聆听 / 思考 / 执行 / 播报）按下全局 Esc → 立即取消当前会话 / 任务。"""
+        if self._last_state[0] in ("listening", "thinking", "acting", "speaking"):
+            self.stop_listening()
+
+    # ── 对话输入卡片：偏好（工作区 / 路由 / 模型）──────────────────
+    def _workspace_options(self) -> list[dict[str, str]]:
+        opts: list[dict[str, str]] = []
+        seen: set[str] = set()
+
+        def _add(path: str, label: str) -> None:
+            p = str(path or "").strip()
+            if not p:
+                return
+            key = os.path.normcase(os.path.normpath(p))
+            if key in seen:
+                return
+            seen.add(key)
+            opts.append({"value": p, "label": label or p, "hint": p})
+
+        default_dir = str((self._settings.get("opencode") or {}).get("workdir") or "").strip()
+        if default_dir:
+            _add(default_dir, "默认目录")
+        store = self._workbench_store
+        if store is not None:
+            try:
+                for ws in store.list_workspaces():
+                    _add(str(getattr(ws, "repo_path", "") or ""), str(getattr(ws, "name", "") or ""))
+            except Exception:  # noqa: BLE001
+                pass
+        return opts
+
+    def _refresh_chat_options(self) -> None:
+        """刷新输入卡片菜单候选项：工作区列表、对话模型档案、opencode 模型列表。"""
+        mw = self._main_window
+        if mw is None:
+            return
+        try:
+            from ..brain.llm import list_chat_models
+            from ..workbench import model_catalog
+        except Exception:  # noqa: BLE001
+            return
+        workspaces = self._workspace_options()
+        cur_ws = str((self._current_prefs or {}).get("workspace") or "").strip()
+        if cur_ws and cur_ws not in {o["value"] for o in workspaces}:
+            base = cur_ws.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            workspaces.insert(0, {"value": cur_ws, "label": base or cur_ws, "hint": cur_ws})
+        chat_models = [
+            {"value": str(m.get("id") or ""), "label": str(m.get("label") or m.get("model") or ""),
+             "hint": str(m.get("model") or "")}
+            for m in list_chat_models(self._settings)
+        ]
+        agent_models: list[dict[str, str]] = []
+        agent_hint = ""
+        try:
+            opts, hint = model_catalog.list_models_sync("opencode", self._settings)
+            agent_models = [{"value": str(o.value), "label": str(o.label)} for o in opts]
+            agent_hint = str(hint or "")
+        except Exception as e:  # noqa: BLE001
+            agent_hint = f"无法获取 opencode 模型列表：{type(e).__name__}: {e}"
+        cur_agent = str((self._current_prefs or {}).get("agent_model") or "").strip()
+        if cur_agent and cur_agent not in {o["value"] for o in agent_models}:
+            agent_models.insert(0, {"value": cur_agent, "label": f"{cur_agent}（当前）"})
+        try:
+            mw._chat.set_chat_options(workspaces, chat_models, agent_models, agent_hint)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _sanitize_chat_prefs(self, prefs: dict) -> dict:
+        """自定义对话模型被删除后回退默认模型；其余字段原样保留。"""
+        out = dict(prefs or {})
+        cm = str(out.get("chat_model") or "").strip()
+        if cm:
+            try:
+                from ..brain.llm import find_chat_model
+
+                if find_chat_model(self._settings, cm) is None:
+                    out["chat_model"] = ""
+            except Exception:  # noqa: BLE001
+                pass
+        return out
+
+    def _on_chat_prefs_menu_opening(self, _kind: str) -> None:
+        self._refresh_chat_options()
+
+    def _on_chat_prefs_changed(self, prefs: dict) -> None:
+        """输入卡片上改了工作区 / 路由 / 模型：更新运行时与当前会话 meta。"""
+        from ..chat_prefs import normalize_prefs
+
+        new_prefs = normalize_prefs(self._sanitize_chat_prefs(dict(prefs or {})), self._settings)
+        old_ws = str(self._current_prefs.get("workspace") or "")
+        self._current_prefs = dict(new_prefs)
+        mw = self._main_window
+        if mw is not None:
+            try:
+                mw._chat.set_prefs(new_prefs)
+            except Exception:  # noqa: BLE001
+                pass
+        if self._runtime is not None:
+            try:
+                self._runtime.set_prefs(new_prefs)
+            except Exception:  # noqa: BLE001
+                pass
+        tid = None
+        if mw is not None:
+            tid = getattr(mw._chat, "_active_thread_id", None)
+        if tid:
+            try:
+                history = mw._chat._history
+                history.set_prefs(tid, new_prefs)
+                if old_ws and new_prefs["workspace"] != old_ws:
+                    has_session = any((e.session_id or "").strip() for e in history.messages(tid))
+                    if has_session:
+                        from . import dialogs
+
+                        dialogs.info(
+                            mw,
+                            "切换工作区",
+                            "当前会话已有 opencode 会话。\n切换工作区后，下一条 Agent 任务将在新目录新建会话（已有对话历史保留）。",
+                        )
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            self._draft_prefs = dict(new_prefs)
+
+    def _on_manage_models(self) -> None:
+        from .model_manager import CustomModelsDialog
+
+        dlg = CustomModelsDialog(self._main_window)
+        dlg.saved.connect(self._on_config_changed)
+        dlg.exec()
 
     def _on_chat_submit(self, text: str) -> None:
         """主窗口输入框提交 → 与语音同一条链路（打字入口）。"""
         rt = self._get_runtime()
+        rt.set_prefs(self._current_prefs)
         rt.submit_text(text)
 
     def _on_select_conversation(self, thread_id: str) -> None:
         """从会话列表切换到某段历史会话继续。"""
+        from ..chat_prefs import normalize_prefs
+
         rt = self._get_runtime()
         rt.cancel()
         res = rt.switch_conversation(thread_id)
@@ -203,11 +432,32 @@ class VoiceworkApp:
             from . import dialogs
 
             dialogs.info(self._main_window, "无法打开会话", str(res.get("error") or "会话不存在或已被删除"))
+            return
+        loaded = normalize_prefs(self._sanitize_chat_prefs(dict(res.get("prefs") or {})), self._settings)
+        self._current_prefs = dict(loaded)
+        rt.set_prefs(loaded)
+        if self._main_window is not None:
+            try:
+                self._main_window._chat.set_prefs(loaded)
+                self._main_window._chat._history.set_prefs(thread_id, loaded)
+            except Exception:  # noqa: BLE001
+                pass
+        self._refresh_chat_options()
 
     def _on_new_conversation(self) -> None:
+        from ..chat_prefs import defaults_from_settings, normalize_prefs
+
+        self._draft_prefs = normalize_prefs(defaults_from_settings(self._settings), self._settings)
+        self._current_prefs = dict(self._draft_prefs)
         rt = self._get_runtime()
         rt.cancel()
-        rt.start_new_conversation()
+        rt.start_new_conversation(prefs=self._current_prefs)
+        if self._main_window is not None:
+            try:
+                self._main_window._chat.set_prefs(self._current_prefs)
+            except Exception:  # noqa: BLE001
+                pass
+        self._refresh_chat_options()
 
     def _on_retract_chat_turn(self, thread_id: str, ts: float) -> None:
         """对话页点击某轮「回撤」：确认后截断该轮及之后内容，并把文本放回输入框。"""
@@ -241,6 +491,17 @@ class VoiceworkApp:
         self._main_window._chat.restore_after_retract(
             thread_id, bool(res.get("remaining")), str(res.get("text") or text),
         )
+        if not res.get("remaining"):
+            from ..chat_prefs import defaults_from_settings, normalize_prefs
+
+            self._draft_prefs = normalize_prefs(defaults_from_settings(self._settings), self._settings)
+            self._current_prefs = dict(self._draft_prefs)
+            try:
+                rt.set_prefs(self._current_prefs)
+                self._main_window._chat.set_prefs(self._current_prefs)
+            except Exception:  # noqa: BLE001
+                pass
+            self._refresh_chat_options()
 
     def _on_reassign_chat_turn(self, thread_id: str, ts: float) -> None:
         """对话页点击「交给 Agent 重做」：把该轮原样交给本机 opencode 重新执行并回写结果。"""
@@ -262,7 +523,7 @@ class VoiceworkApp:
             hk_ok = False
         self._main_window.set_status(hotkey=("ok" if hk_ok else "error", "已注册" if hk_ok else "未注册"))
 
-        # 模型配置：四类服务 API Key 是否非空
+        # 模型配置：三类服务（ASR / LLM / TTS）API Key 是否非空
         try:
             from . import settings_io as sio
 
@@ -363,6 +624,32 @@ class VoiceworkApp:
         except Exception:
             pass
         self._settings = load_settings()
+        # chat 段（默认偏好 / 自定义模型列表）是否变化：仅变化时才重置草稿默认值，主题切换不影响
+        new_chat_sig = json.dumps(self._settings.get("chat") or {}, sort_keys=True, ensure_ascii=False, default=str)
+        chat_cfg_changed = new_chat_sig != getattr(self, "_chat_cfg_sig", None)
+        self._chat_cfg_sig = new_chat_sig
+        if chat_cfg_changed:
+            try:
+                from ..chat_prefs import defaults_from_settings, normalize_prefs
+
+                mw = self._main_window
+                tid = getattr(mw._chat, "_active_thread_id", None) if mw is not None else None
+                if not tid:
+                    self._draft_prefs = normalize_prefs(defaults_from_settings(self._settings), self._settings)
+                    self._current_prefs = dict(self._draft_prefs)
+                else:
+                    self._current_prefs = normalize_prefs(
+                        self._sanitize_chat_prefs(self._current_prefs), self._settings,
+                    )
+                    try:
+                        mw._chat._history.set_prefs(tid, self._current_prefs)
+                    except Exception:  # noqa: BLE001
+                        pass
+                if mw is not None:
+                    mw._chat.set_prefs(self._current_prefs)
+                self._refresh_chat_options()
+            except Exception:  # noqa: BLE001
+                pass
         if self._workbench_orch is not None:
             try:
                 self._workbench_orch.update_settings(self._settings)
@@ -370,14 +657,57 @@ class VoiceworkApp:
                 pass
         if self._runtime is not None:
             try:
-                self._runtime.cancel()
+                self._runtime.close()
             except Exception:
                 pass
             self._runtime = None
             self._last_state = ("idle", "")
             if self._main_window is not None:
                 self._main_window.set_device_state("idle", "")
-        if self._main_window is not None:
+        # 主题切换：原地换肤（同一窗口重算样式）+ 旧画面盖住换肤过程后淡出，不重建窗口
+        new_theme = T.normalize_mode(str((self._settings.get("ui") or {}).get("theme") or self._applied_theme))
+        if new_theme != self._applied_theme:
+            mw = self._main_window
+            fade = None
+            old_pix = None
+            if mw is not None and mw.isVisible():
+                try:
+                    old_pix = mw.grab()
+                except Exception:  # noqa: BLE001
+                    old_pix = None
+            if old_pix is not None and mw is not None:
+                try:
+                    from .fade import ThemeFade
+
+                    fade = ThemeFade.mask(mw, old_pix)
+                except Exception:  # noqa: BLE001
+                    fade = None
+            try:
+                T.set_mode(new_theme)
+                self._applied_theme = new_theme
+                if mw is not None:
+                    try:
+                        mw.apply_theme()
+                        mw._settings_page.reload()
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    self._hud.refresh_theme()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    from .tray import make_tray_icon
+
+                    self._tray.setIcon(make_tray_icon())
+                except Exception:  # noqa: BLE001
+                    pass
+            finally:
+                if fade is not None:
+                    try:
+                        fade.start_fade()
+                    except Exception:  # noqa: BLE001
+                        pass
+        elif self._main_window is not None:
             try:
                 self._main_window._settings_page.reload()
             except Exception:
@@ -444,13 +774,24 @@ class VoiceworkApp:
     def _get_runtime(self):
         if self._runtime is None:
             from ..agent.runtime import AgentRuntime
+            from ..chat_prefs import normalize_prefs
 
             self._runtime = AgentRuntime(self._settings, self._bus)
             self._runtime.set_level_callback(self._hud.push_level)
+            try:
+                self._runtime.set_prefs(normalize_prefs(self._current_prefs, self._settings))
+            except Exception:  # noqa: BLE001
+                pass
         return self._runtime
 
     def start_listening(self) -> None:
+        from ..chat_prefs import normalize_prefs
+
         rt = self._get_runtime()
+        try:
+            rt.set_prefs(normalize_prefs(self._current_prefs, self._settings))
+        except Exception:  # noqa: BLE001
+            pass
         threading.Thread(target=rt.start_listening, daemon=True).start()
 
     def stop_listening(self) -> None:
@@ -465,6 +806,13 @@ class VoiceworkApp:
 
     def quit(self) -> None:
         self._hotkey.stop()
+        if getattr(self, "_esc_hotkey", None) is not None:
+            self._esc_hotkey.stop()
+        if self._runtime is not None:
+            try:
+                self._runtime.close()
+            except Exception:  # noqa: BLE001
+                pass
         if self._workbench_orch is not None:
             try:
                 self._workbench_orch.stop()
@@ -476,6 +824,11 @@ class VoiceworkApp:
             except Exception:  # noqa: BLE001
                 pass
         self._tray.hide()
+        if getattr(self, "_single_instance", None) is not None:
+            try:
+                self._single_instance.release()
+            except Exception:  # noqa: BLE001
+                pass
         self._app.quit()
 
     def run(self) -> int:
@@ -516,10 +869,32 @@ class VoiceworkApp:
         QTimer.singleShot(200 + len(steps) * delay + 1800, self._app.quit)
 
 
+def _allow_multi_instance(flag: bool = False) -> bool:
+    if flag:
+        return True
+    return str(os.environ.get("VOICEWORK_ALLOW_MULTI") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _warn_already_running() -> None:
+    """已在运行的实例收到通知但无法唤起窗口时的兜底提示。"""
+    try:
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(
+            None,
+            "voice&work 已经在运行了，请在系统托盘区找到它的图标。\n本次启动已退出。",
+            "voice&work",
+            0x40,  # MB_ICONINFORMATION
+        )
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="voicework")
     ap.add_argument("--self-test", action="store_true", help="走场景自检：不接麦克风，演示 HUD 状态流转")
     ap.add_argument("--mcp", action="store_true", help="启动 voicework MCP server（stdio，供 agent 调用）")
+    ap.add_argument("--allow-multi", action="store_true", help="允许同时运行多个 GUI 实例（开发调试用）")
     args = ap.parse_args(argv)
 
     if args.mcp:
@@ -528,7 +903,19 @@ def main(argv: list[str] | None = None) -> int:
         return mcp_main()
 
     _write_boot_log("main() 开始, self_test=%s, frozen=%s" % (args.self_test, getattr(sys, "frozen", False)))
-    app = VoiceworkApp(self_test=args.self_test)
+
+    # 单实例守卫：重复启动只唤起已有窗口，不再新建托盘 / HUD / 热键 / sidecar
+    guard = None
+    if not args.self_test and not _allow_multi_instance(args.allow_multi):
+        guard = SingleInstanceGuard()
+        if not guard.try_acquire():
+            ok = guard.notify_existing("show")
+            _write_boot_log(f"检测到已有实例，通知结果={ok}，本次启动退出")
+            if not ok:
+                _warn_already_running()
+            return 0
+
+    app = VoiceworkApp(self_test=args.self_test, single_instance=guard)
     _write_boot_log("VoiceworkApp 构造完成")
     rc = app.run()
     _write_boot_log("app.run 退出, rc=%s" % rc)

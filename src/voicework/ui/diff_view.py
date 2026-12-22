@@ -1,4 +1,4 @@
-"""F 风格行级 Diff 查看器（纯 QPainter 绘制，支持点击行走行内批注）。"""
+"""行级 Diff 查看器（纯 QPainter 绘制，支持点击行走行内批注；颜色跟随主题）。"""
 from __future__ import annotations
 
 import re
@@ -119,14 +119,14 @@ class DiffView(QWidget):
 
     def paintEvent(self, event) -> None:  # noqa: N802
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor(T.PAPER))
+        p.setRenderHint(QPainter.Antialiasing, False)
+        p.fillRect(self.rect(), QColor(T.BG))
         if not self._rows:
-            p.setPen(QColor(T.MUTED))
+            p.setPen(QColor(T.TEXT_3))
             p.setFont(T.qfont(13, 400, T.SANS))
             p.drawText(24, 32, self._empty_text)
             p.end()
             return
-        fm = QFontMetrics(self.font())
         h = self.height()
         p.setFont(self.font())
         y = 0
@@ -136,38 +136,37 @@ class DiffView(QWidget):
             kind = r["kind"]
             text = r["text"]
             if kind == "file":
-                p.fillRect(0, y, self.width(), _LINE_H, QColor(T.PAPER_2))
-                p.setPen(QColor(T.INK))
-                p.setFont(T.qfont(12, 700, T.MONO))
+                p.fillRect(0, y, self.width(), _LINE_H, QColor(T.BG_SUBTLE))
+                p.setPen(QColor(T.TEXT))
+                p.setFont(T.qfont(12, 600, T.MONO))
                 p.drawText(_PAD_X, y + 14, text)
                 p.setFont(self.font())
             elif kind == "hunk":
-                p.fillRect(0, y, self.width(), _LINE_H, QColor(T.PAPER_2))
-                p.setPen(QColor(T.BLUE_DEEP))
+                p.fillRect(0, y, self.width(), _LINE_H, QColor(T.BG_SUBTLE))
+                p.setPen(QColor(T.TEXT_3))
                 p.drawText(_PAD_X, y + 14, text)
             elif kind == "add":
-                p.fillRect(0, y, self.width(), _LINE_H, QColor("#E9CFC2"))
-                p.setPen(QColor(T.MUTED))
+                p.fillRect(0, y, self.width(), _LINE_H, QColor(T.ADD_BG))
+                p.setPen(QColor(T.TEXT_3))
                 p.drawText(4, y + 14, str(r["line"]))
-                p.setPen(QColor(T.INK))
+                p.setPen(QColor(T.ADD_FG))
                 p.drawText(_GUTTER_W, y + 14, text)
             elif kind == "del":
-                p.fillRect(0, y, self.width(), _LINE_H, QColor(T.PAPER_2))
-                p.setPen(QColor(T.MUTED))
+                p.fillRect(0, y, self.width(), _LINE_H, QColor(T.DEL_BG))
+                p.setPen(QColor(T.TEXT_3))
                 p.drawText(4, y + 14, " ")
-                p.setPen(QColor(T.MUTED))
+                p.setPen(QColor(T.DEL_FG))
                 p.drawText(_GUTTER_W, y + 14, text)
             elif kind == "note":
-                p.fillRect(0, y, self.width(), _LINE_H, QColor(T.PAPER))
-                p.setPen(QColor(T.RED_DEEP))
+                p.fillRect(0, y, self.width(), _LINE_H, QColor(T.BG))
+                p.setPen(QColor(T.ACCENT))
                 p.drawText(_GUTTER_W, y + 14, text)
             else:
-                p.setPen(QColor(T.MUTED))
+                p.setPen(QColor(T.TEXT_3))
                 p.drawText(4, y + 14, str(r["line"]) if r.get("line") else " ")
-                p.setPen(QColor(T.INK_2))
+                p.setPen(QColor(T.TEXT_2))
                 p.drawText(_GUTTER_W, y + 14, text)
             y += _LINE_H
-        # 底部余白
         if y < h:
-            p.fillRect(0, y, self.width(), h - y, QColor(T.PAPER))
+            p.fillRect(0, y, self.width(), h - y, QColor(T.BG))
         p.end()

@@ -1,7 +1,9 @@
 """全局热键（Windows RegisterHotKey）。
 
-只用一个全局热键：Ctrl+Alt+Space（可配）。
-实现：独立线程跑 GetMessage 循环，收到 WM_HOTKEY 后通过 Qt 信号发回主线程。
+- ``GlobalHotkey``：语音唤醒热键（默认 Ctrl+Alt+Space，可配），独立线程跑 GetMessage 循环，
+  收到 WM_HOTKEY 后通过 Qt 信号发回主线程；
+- ``GlobalEscHotkey``：按需武装的全局 Esc（仅在聆听/思考/执行/播报期间注册，空闲即注销），
+  用于打断录音与任务；独立线程 PeekMessage 轮询 + set_armed() 开关。
 """
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ MOD_WIN = 0x0008
 
 WM_HOTKEY = 0x0312
 WM_QUIT = 0x0012
+VK_ESCAPE = 0x1B
 
 
 def parse_hotkey(spec: str) -> tuple[int, int]:
@@ -100,3 +103,86 @@ class GlobalHotkey(QObject):
                     self.pressed.emit()
         finally:
             user32.UnregisterHotKey(None, self._id)
+
+
+class GlobalEscHotkey(QObject):
+    """按需武装的全局 Esc 监听（Windows RegisterHotKey，不带修饰键）。
+
+    只在语音 / 任务活动期间（聆听、思考、执行、播报）注册全局 Esc，空闲时立刻注销，
+    把 Esc 原样还给系统和其他应用；收到 Esc 时发出 ``pressed`` 信号。
+
+    实现：独立线程 PeekMessage 轮询——``set_armed(True/False)`` 只是翻一个事件标志，
+    真正的 RegisterHotKey / UnregisterHotKey 都发生在持消息循环的同一线程里。
+    """
+
+    pressed = Signal()
+
+    def __init__(self, hotkey_id: int = 0xBEF0, parent=None):
+        super().__init__(parent)
+        self._id = hotkey_id
+        self._want_armed = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._thread_id: int | None = None
+        self._registered = False
+
+    @property
+    def armed(self) -> bool:
+        return self._registered
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._run, daemon=True, name="voicework-esc-hotkey")
+        self._thread.start()
+        import time
+
+        for _ in range(50):
+            if self._thread_id is not None:
+                break
+            time.sleep(0.02)
+
+    def stop(self) -> None:
+        self._want_armed.clear()
+        if self._thread_id:
+            ctypes.windll.user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+
+    def set_armed(self, armed: bool) -> None:
+        """线程安全：活动开始=True 时注册全局 Esc，空闲=False 时注销。"""
+        if armed:
+            self._want_armed.set()
+        else:
+            self._want_armed.clear()
+
+    def _run(self) -> None:
+        import time
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        self._thread_id = kernel32.GetCurrentThreadId()
+        msg = wt.MSG()
+        registered = False
+        last_try = 0.0
+        try:
+            while True:
+                # 取出本线程消息队列里的全部消息（无窗口消息循环：只关心 WM_HOTKEY / WM_QUIT）
+                while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+                    if msg.message == WM_QUIT:
+                        return
+                    if msg.message == WM_HOTKEY and msg.wParam == self._id and self._want_armed.is_set():
+                        self.pressed.emit()
+                want = self._want_armed.is_set()
+                if want and not registered:
+                    now = time.time()
+                    if now - last_try >= 0.5:  # 被别的程序占用时每 0.5s 重试，不空转
+                        last_try = now
+                        registered = bool(user32.RegisterHotKey(None, self._id, 0, VK_ESCAPE))
+                        self._registered = registered
+                elif registered and not want:
+                    user32.UnregisterHotKey(None, self._id)
+                    registered = False
+                    self._registered = False
+                time.sleep(0.01)
+        finally:
+            if registered:
+                user32.UnregisterHotKey(None, self._id)
+            self._registered = False

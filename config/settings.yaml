@@ -29,19 +29,21 @@ llm:
   max_tokens: 1024
   thinking: disabled               # 语音场景必须关思考
 
-vlm:
-  provider: dashscope
-  base_url: ${DASHSCOPE_BASE_URL}
-  api_key: ${DASHSCOPE_API_KEY}
-  model: ${VLM_MODEL}              # 备选 gui-plus（界面交互专用模型，bench 时对比）
-  alt_models: [qwen3-vl-plus, gui-plus]
-  detail: high
-  high_resolution: true            # vl_high_resolution_images，开启后分辨率上限大幅提高
-  crop_size: [640, 440]            # 可选：局部裁切区域（否则整屏直传）
-  upscale_to: 1280                 # 裁切后放大到该宽度（仅裁切模式生效）
-  max_side: 1920                   # 整屏直传时单边上限
-  jpeg_quality: 80
-  timeout_s: 45
+# 对话输入卡片（工作区 / 路由 / 自定义模型；按会话保存，缺省用这里的默认值）
+chat:
+  default_route: auto              # auto | chat | opencode | computer
+  default_workspace: ""            # 留空 = opencode.workdir
+  default_chat_model: ""           # 自定义对话模型 id（见 models）；留空 = llm 默认
+  default_agent_model: ""          # opencode 模型引用 provider/model#variant；留空 = opencode 默认
+  models: []                       # 自定义对话模型（OpenAI 兼容），API Key 用 ${ENV} 引用 .env
+  # - id: my-model
+  #   label: 我的模型
+  #   base_url: https://api.example.com/v1
+  #   api_key: ${CUSTOM_MODEL_1_API_KEY}
+  #   model: chat-model-name
+  #   temperature: 0.1
+  #   max_tokens: 1024
+  #   thinking: disabled
 
 tts:
   provider: mimo                   # mimo | edge(免费兜底)
@@ -53,11 +55,6 @@ tts:
   enabled: true                    # 是否语音播报回复
   sample_rate: 24000               # 流式 PCM 采样率（MiMo 流式返回裸 PCM16）
 
-capture:
-  monitor: 0                       # mss 显示器序号，0 为主屏
-  jpeg_quality: 80
-  max_side: 1920
-
 # 语音热键
 hotkey:
   speak: Ctrl+Alt+Space            # 全局热键：按下开始聆听
@@ -67,6 +64,7 @@ ui:
   close_to_tray: true              # 关闭主窗口时隐藏到托盘（false = 关闭即退出程序）
   show_on_start: true              # 启动时打开主窗口（false = 只留托盘，点托盘再打开）
   start_page: workbench            # 启动页：workbench | chat | agents | settings | about
+  theme: light                     # 界面主题：light（浅色，默认）| dark（深色）
 
 # Agent 接入（让 Claude Code / opencode / Cursor 等通过 MCP 调用 voicework）
 agents:
@@ -79,6 +77,22 @@ opencode:
   password_file: ""                # 留空 = %USERPROFILE%\.config\opencode\service.json
   workdir: C:\Users\Administrator  # opencode 会话的工作目录
   idle_timeout_s: 300              # 空闲超过该秒数后旧会话作废，下次新建
+
+# 电脑操控（dsh-skydive 引擎：对话里「看屏幕 / 点按钮 / 填表 / 操作桌面应用」）
+skydive:
+  enabled: true                    # 是否允许对话调用电脑操控（需要本机 Node.js ≥ 22）
+  node_path: ""                    # 留空 = PATH 里的 node
+  base_url: ${SKYDIVE_LLM_BASE_URL}  # 留空回退 llm（DEEPSEEK_*）——同一套视觉模型
+  api_key: ${SKYDIVE_LLM_API_KEY}
+  model: ${SKYDIVE_LLM_MODEL}
+  max_width: 1280                  # 每步采屏宽度（1280 定位更稳）
+  jpeg_quality: 68
+  safety_brake: true               # 高危自动刹车（密码框 / 不可逆删除 / 支付 / 对外发送）
+  verify_before_done: true         # 多步任务完工前 Low-Think 视觉自审
+  overlay_hud: true                # 动作时在屏幕上画定位提示（不进入截屏）
+  max_stuck_steps: 6               # 连续无进展熔断步数
+  approval_timeout_s: 120          # 高危审批等待秒数，超时按中止处理
+  task_timeout_s: 900              # 单次桌面任务总超时（秒）
 
 # Agent 编排工作台（详见 docs/voicework-workbench.md）
 workbench:

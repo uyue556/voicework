@@ -1,9 +1,9 @@
-"""无边框窗口与弹窗的 F 风格公共组件：自绘窗口按钮、标题栏、FramelessDialog、拖拽与边缘缩放。"""
+"""无边框窗口公共组件：窗口控制按钮、弹窗标题栏、FramelessDialog、拖拽与边缘缩放。"""
 from __future__ import annotations
 
 import ctypes
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -33,7 +33,7 @@ _TIPS = {"min": "最小化", "max": "最大化", "restore": "还原", "close": "
 
 
 class WindowButton(QAbstractButton):
-    """F 风格自绘窗口按钮（线条图标，无 emoji / 无系统样式）。"""
+    """自绘窗口按钮（细线图标，无系统样式）。"""
 
     def __init__(self, kind: str = "close", parent: QWidget | None = None):
         super().__init__(parent)
@@ -72,33 +72,32 @@ class WindowButton(QAbstractButton):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         is_close = self._kind == "close"
+        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
         if self._hover:
-            bg = T.RED_DEEP if is_close else T.PAPER_2
-            p.fillRect(self.rect(), QColor(bg))
-            color = T.PAPER if is_close else T.INK
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(T.ERR if is_close else T.BG_HOVER))
+            p.drawRoundedRect(r, 7, 7)
+            color = "#FFFFFF" if is_close else T.TEXT
         else:
-            color = T.INK
-        if self.isDown() and not is_close and not self._hover:
-            p.fillRect(self.rect(), QColor(T.PAPER_2))
+            color = T.TEXT_2
         pen = QPen(QColor(color))
-        pen.setWidthF(1.4)
-        pen.setCapStyle(Qt.FlatCap)
+        pen.setWidthF(1.35)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)
         cx, cy = self.width() / 2.0, self.height() / 2.0
         if self._kind == "min":
-            y = round(cy) + 0.5
-            p.drawLine(round(cx - 5), int(y), round(cx + 5), int(y))
+            p.drawLine(QRectF(cx - 4.5, cy, 9, 0).topLeft(), QRectF(cx + 4.5, cy, 0, 0).topLeft())
         elif self._kind == "max":
-            p.drawRect(round(cx - 5), round(cy - 5), 10, 10)
+            p.drawRoundedRect(QRectF(cx - 4.6, cy - 4.6, 9.2, 9.2), 1.2, 1.2)
         elif self._kind == "restore":
-            # 后层方框（右上）缺左下角 + 前层方框
-            p.drawLine(round(cx - 2), round(cy - 5), round(cx + 5), round(cy - 5))
-            p.drawLine(round(cx + 5), round(cy - 5), round(cx + 5), round(cy + 2))
-            p.drawRect(round(cx - 5), round(cy - 2), 7, 7)
+            p.drawLine(QRectF(cx - 3.4, cy - 4.6, 0, 0).topLeft(), QRectF(cx + 4.6, cy - 4.6, 0, 0).topLeft())
+            p.drawLine(QRectF(cx + 4.6, cy - 4.6, 0, 0).topLeft(), QRectF(cx + 4.6, cy + 3.2, 0, 0).topLeft())
+            p.drawRoundedRect(QRectF(cx - 4.6, cy - 3.2, 8, 8), 1.2, 1.2)
         else:  # close
-            d = 4.5
-            p.drawLine(round(cx - d), round(cy - d), round(cx + d), round(cy + d))
-            p.drawLine(round(cx + d), round(cy - d), round(cx - d), round(cy + d))
+            d = 4.2
+            p.drawLine(QRectF(cx - d, cy - d, 0, 0).topLeft(), QRectF(cx + d, cy + d, 0, 0).topLeft())
+            p.drawLine(QRectF(cx + d, cy - d, 0, 0).topLeft(), QRectF(cx - d, cy + d, 0, 0).topLeft())
         p.end()
 
 
@@ -115,7 +114,7 @@ class WindowControls(QWidget):
         self.setStyleSheet("background: transparent; border: none;")
         h = QHBoxLayout(self)
         h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(2)
+        h.setSpacing(1)
         self.min_button: WindowButton | None = None
         self.max_button: WindowButton | None = None
         self.close_button: WindowButton | None = None
@@ -198,7 +197,7 @@ def hit_test_frameless(window: QWidget, event_type, message, border: int = 6):
 
 
 class _DragFilter(QObject):
-    """标题栏/报头空白区域拖拽移动窗口；可选双击最大化。"""
+    """标题栏 / 侧栏空白区域拖拽移动窗口；可选双击最大化。"""
 
     def __init__(self, window: QWidget, double_click_maximize: bool = False):
         super().__init__(window)
@@ -229,7 +228,6 @@ class _DragFilter(QObject):
                     return True
                 self._dragging = True
                 if win.isMaximized():
-                    # 最大化状态拖动：先还原，并按鼠标在标题栏的水平比例定位
                     ratio = (self._press_global.x() - win.x()) / max(win.width(), 1)
                     off_y = min(max(self._press_global.y() - win.y(), 0), 48)
                     win.showNormal()
@@ -253,7 +251,7 @@ class _DragFilter(QObject):
 
 def install_drag(window: QWidget, *widgets: QWidget, double_click_maximize: bool = False,
                  include_children: bool = True) -> _DragFilter:
-    """为窗口的标题栏/报头区域安装拖拽移动（跳过按钮与窗口控制）。"""
+    """为窗口的标题栏 / 空白区域安装拖拽移动（跳过按钮与窗口控制）。"""
     flt = _DragFilter(window, double_click_maximize=double_click_maximize)
     refs = getattr(window, "_drag_filters", None)
     if refs is None:
@@ -279,34 +277,34 @@ def install_drag(window: QWidget, *widgets: QWidget, double_click_maximize: bool
 
 
 class DialogTitleBar(QFrame):
-    """F 风格弹窗标题栏：GeomMark + 衬线标题 + 可选副标题 + 关闭按钮。"""
+    """弹窗标题栏：标记 + 标题 + 可选副标题 + 关闭按钮。"""
 
     def __init__(self, dialog: QDialog | None, title: str = "", subtitle: str = "",
                  show_close: bool = True, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("DialogTitleBar")
-        self.setFixedHeight(54 if not subtitle else 66)
+        self.setFixedHeight(50 if not subtitle else 64)
         self.setStyleSheet(
-            f"QFrame#DialogTitleBar {{ background: {T.PAPER}; border: none; border-bottom: 1px solid {T.INK}; }}"
+            f"QFrame#DialogTitleBar {{ background: {T.BG}; border: none; border-bottom: 1px solid {T.LINE}; }}"
         )
         h = QHBoxLayout(self)
         h.setContentsMargins(20, 10, 10, 10)
         h.setSpacing(10)
         h.setAlignment(Qt.AlignVCenter)
-        self._icon = GeomMark(18)
+        self._icon = GeomMark(20)
         h.addWidget(self._icon, 0, Qt.AlignVCenter)
         v = QVBoxLayout()
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(2)
+        v.setSpacing(1)
         self._title = QLabel(title)
-        self._title.setFont(T.qfont(17, 900, T.SERIF_BLACK))
-        self._title.setStyleSheet(f"color: {T.INK}; background: transparent;")
+        self._title.setFont(T.qfont(15, 600, T.SANS))
+        self._title.setStyleSheet(f"color: {T.TEXT}; background: transparent;")
         v.addWidget(self._title)
         self._subtitle: QLabel | None = None
         if subtitle:
             self._subtitle = QLabel(subtitle)
-            self._subtitle.setFont(T.qfont(11, 400, T.SANS))
-            self._subtitle.setStyleSheet(f"color: {T.MUTED}; background: transparent;")
+            self._subtitle.setFont(T.qfont(12, 400, T.SANS))
+            self._subtitle.setStyleSheet(f"color: {T.TEXT_2}; background: transparent;")
             self._subtitle.setWordWrap(True)
             v.addWidget(self._subtitle)
         h.addLayout(v, 1)
@@ -319,7 +317,7 @@ class DialogTitleBar(QFrame):
 
 
 class FramelessDialog(QDialog):
-    """F 风格无边框模态弹窗基类：去掉原生标题栏，自带可拖拽的 DialogTitleBar。"""
+    """无边框模态弹窗基类：去掉原生标题栏，自带可拖拽的 DialogTitleBar。"""
 
     def __init__(self, parent: QWidget | None = None, title: str = "", subtitle: str = "",
                  build_title_bar: bool = True):
@@ -328,8 +326,8 @@ class FramelessDialog(QDialog):
         self.setModal(True)
         if title:
             self.setWindowTitle(title)
-        self.setStyleSheet(f"QDialog {{ background: {T.PAPER}; border: 1px solid {T.INK}; }}")
         self._frameless_resizable = False
+        self.setStyleSheet(T.base_qss() + f" QDialog {{ background: {T.BG}; }}")
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -338,7 +336,10 @@ class FramelessDialog(QDialog):
             self._title_bar = DialogTitleBar(self, title, subtitle)
             root.addWidget(self._title_bar)
         self.body_layout = QVBoxLayout()
-        self.body_layout.setContentsMargins(28, 14, 28, 22) if build_title_bar else self.body_layout.setContentsMargins(0, 0, 0, 0)
+        if build_title_bar:
+            self.body_layout.setContentsMargins(26, 16, 26, 22)
+        else:
+            self.body_layout.setContentsMargins(0, 0, 0, 0)
         self.body_layout.setSpacing(12)
         root.addLayout(self.body_layout, 1)
 

@@ -7,18 +7,14 @@
 会依次检查并打印：
   1. settings 加载（确认 .env + settings.yaml 解析正常）
   2. LLM：DeepSeek chat 基础调用（非流式，1 token）
-  3. VLM：百炼 Qwen3-VL 给「模型列表 / 对话（带一段小图编码参数）」看能否正常返回
-  4. TTS：MiMo chat.completions 非流式合成 1 句
-  5. ASR：火山 2.0 WebSocket 建连 + 发 1 秒静音 PCM（验证鉴权与协议握手）
-  6. VLM＋截图 grounding：用本地小截图（或现场截屏）调用 ground()，打印坐标与耗时
+  3. TTS：MiMo chat.completions 非流式合成 1 句
+  4. ASR：火山 2.0 WebSocket 建连 + 发 1 秒静音 PCM（验证鉴权与协议握手）
+  5. opencode：建会话 → 发 prompt → 读 SSE 事件
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
-import base64
-import io
-import json
 import sys
 import time
 from pathlib import Path
@@ -41,7 +37,6 @@ def check_settings() -> bool:
     try:
         s = load_settings()
         print(f"  llm.model={s.llm.get('model')!r} base={s.llm.get('base_url')!r}")
-        print(f"  vlm.model={s.vlm.get('model')!r} base={s.vlm.get('base_url')!r}")
         print(f"  asr.resource={s.asr.get('resource_id')!r} endpoint={s.asr.get('endpoint')!r}")
         print(f"  tts.model={s.tts.get('model')!r} base={s.tts.get('base_url')!r}")
         _ok("settings 加载完成")
@@ -75,42 +70,6 @@ def check_llm() -> bool:
         return True
     except Exception as e:  # noqa: BLE001
         _fail(f"LLM: {type(e).__name__}: {e}")
-        return False
-
-
-def check_vlm() -> bool:
-    from openai import OpenAI
-    from voicework.settings import load_settings
-
-    s = load_settings()
-    try:
-        c = OpenAI(api_key=s.vlm["api_key"], base_url=s.vlm["base_url"])
-        from PIL import Image
-
-        img = Image.new("RGB", (32, 32), (200, 30, 30))  # 32x32 红色块，满足最小尺寸限制
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=80)
-        b64 = base64.b64encode(buf.getvalue()).decode()
-        t0 = time.perf_counter()
-        r = c.chat.completions.create(
-            model=s.vlm["model"],
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "这张图是什么颜色？只回两个字。"},
-                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
-                    ],
-                }
-            ],
-            max_tokens=16,
-            temperature=0,
-        )
-        dt = (time.perf_counter() - t0) * 1000
-        _ok(f"VLM 返回: {r.choices[0].message.content!r}  耗时 {dt:.0f}ms")
-        return True
-    except Exception as e:  # noqa: BLE001
-        _fail(f"VLM: {type(e).__name__}: {e}")
         return False
 
 
@@ -188,32 +147,6 @@ def check_asr() -> bool:
     return asyncio.run(_check_asr_async())
 
 
-def check_grounding() -> bool:
-    from voicework.eyes.capture import Capture, enable_dpi_awareness
-    from voicework.eyes.coords import full_screen_crop
-    from voicework.eyes.grounding import Grounder
-    from voicework.settings import load_settings
-
-    s = load_settings()
-    enable_dpi_awareness()
-    try:
-        cap = Capture(s)
-        rgb, w, h = cap.grab()
-        b64 = Capture.to_b64_jpeg(rgb, max_side=int(s.vlm.get("max_side", 1920)), quality=int(s.vlm.get("jpeg_quality", 80)))
-        g = Grounder(s, model=s.vlm.get("model"))
-        t0 = time.perf_counter()
-        res = g.ground(b64, "任务栏上的文件资源管理器图标")
-        dt = (time.perf_counter() - t0) * 1000
-        crop = full_screen_crop(w, h)
-        pt = Grounder.to_screen(res, crop)
-        print(f"  grounding: found={res.found} conf={res.confidence:.2f} norm={res.point_norm} screen={pt} 耗时 {dt:.0f}ms")
-        _ok("grounding 调用完成")
-        return bool(res.found)
-    except Exception as e:  # noqa: BLE001
-        _fail(f"grounding: {type(e).__name__}: {e}")
-        return False
-
-
 def check_opencode() -> bool:
     """建会话 → 发 prompt → 读 SSE 事件 → 验证整条链路。"""
     import asyncio
@@ -277,7 +210,7 @@ def check_opencode() -> bool:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", default="all", choices=["all", "llm", "vlm", "tts", "asr", "grounding", "opencode"])
+    ap.add_argument("--only", default="all", choices=["all", "llm", "tts", "asr", "opencode"])
     args = ap.parse_args()
 
     results: dict[str, bool] = {}
@@ -286,10 +219,8 @@ def main() -> int:
 
     checks = {
         "llm": check_llm,
-        "vlm": check_vlm,
         "tts": check_tts,
         "asr": check_asr,
-        "grounding": check_grounding,
         "opencode": check_opencode,
     }
     for name, fn in checks.items():

@@ -10,6 +10,7 @@ from .client import OpencodeClient, OpencodeError, parse_sse_lines, read_passwor
 from .intent import (
     ROUTE_AGENT,
     ROUTE_CHAT,
+    ROUTE_COMPUTER,
     ROUTE_UNCERTAIN,
     classify,
     classify_route,
@@ -26,6 +27,7 @@ __all__ = [
     "SessionManager",
     "ROUTE_AGENT",
     "ROUTE_CHAT",
+    "ROUTE_COMPUTER",
     "ROUTE_UNCERTAIN",
     "classify",
     "classify_route",

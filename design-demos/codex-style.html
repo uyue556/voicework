@@ -1,0 +1,1601 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>voicework · Codex 风格界面 Demo</title>
+<!--
+  voicework · 对照 demo（Codex 桌面版 2026 界面语言）
+  参考：Codex app 三栏骨架（固定侧栏 / 对话流 / 右侧审阅面板）、圆角浮层输入框、
+        中性黑白灰表面 + 极克制强调色、圆角卡片、细分隔线、系统无衬线字体、等宽代码。
+  内容全部来自 voicework 真实能力：语音/打字对话、自动分流（chat / opencode / 电脑操控）、
+  工具时间线、工作台并行任务 + Diff 审阅、设置（改即保存）、全局热键与 Esc。
+  单文件自包含，无外链。视口基准 1440×900。支持浅色 / 深色切换（右上角太阳/月亮或设置→外观）。
+-->
+<style>
+  :root, [data-theme="light"] {
+    --bg: #FFFFFF;
+    --bg-sidebar: #F6F5F2;
+    --bg-elev: #FFFFFF;
+    --bg-subtle: #F3F2EF;
+    --bg-hover: rgba(24, 20, 12, .045);
+    --bg-active: rgba(24, 20, 12, .075);
+    --line: #E9E7E2;
+    --line-strong: #D9D6CF;
+    --text: #1B1A18;
+    --text-2: #63615B;
+    --text-3: #908D85;
+    --accent: #2F6FED;
+    --ok: #2C9A5E;
+    --warn: #C4861C;
+    --err: #CE453B;
+    --bubble: #F1F0EC;
+    --code-bg: #FAF9F7;
+    --add-bg: #E8F5ED; --add-fg: #1E7648;
+    --del-bg: #FBEAE8; --del-fg: #AC372E;
+    --shadow-composer: 0 10px 30px rgba(24, 20, 12, .07), 0 1px 2px rgba(24, 20, 12, .05);
+    --shadow-float: 0 16px 44px rgba(24, 20, 12, .16), 0 2px 6px rgba(24, 20, 12, .08);
+    --shadow-tab: 0 1px 2px rgba(0, 0, 0, .07);
+    --send-bg: #1B1A18; --send-fg: #FFFFFF;
+    --scroll-thumb: rgba(24, 20, 12, .18);
+  }
+  [data-theme="dark"] {
+    --bg: #1B1B1A;
+    --bg-sidebar: #151514;
+    --bg-elev: #232322;
+    --bg-subtle: #252523;
+    --bg-hover: rgba(255, 255, 255, .055);
+    --bg-active: rgba(255, 255, 255, .09);
+    --line: #2B2B29;
+    --line-strong: #3A3A37;
+    --text: #ECE9E3;
+    --text-2: #A6A29A;
+    --text-3: #7C7870;
+    --accent: #6E9DFF;
+    --ok: #4DB67B;
+    --warn: #DDA23E;
+    --err: #E46C61;
+    --bubble: #2A2A28;
+    --code-bg: #20201F;
+    --add-bg: rgba(63, 166, 106, .15); --add-fg: #74D29E;
+    --del-bg: rgba(214, 84, 72, .16); --del-fg: #F09388;
+    --shadow-composer: 0 14px 40px rgba(0, 0, 0, .38), 0 1px 2px rgba(0, 0, 0, .4);
+    --shadow-float: 0 20px 54px rgba(0, 0, 0, .55), 0 2px 6px rgba(0, 0, 0, .4);
+    --shadow-tab: 0 1px 2px rgba(0, 0, 0, .25);
+    --send-bg: #ECE9E3; --send-fg: #171716;
+    --scroll-thumb: rgba(255, 255, 255, .16);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+    font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { cursor: pointer; background: none; border: 0; }
+  button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  ::selection { background: rgba(47, 111, 237, .2); }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: var(--scroll-thumb); border-radius: 8px; border: 3px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  .mono { font-family: "Cascadia Mono", "Consolas", ui-monospace, monospace; }
+  .ic { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; }
+
+  /* ══ 外壳 ══ */
+  .app { height: 100vh; display: flex; overflow: hidden; background: var(--bg); }
+
+  /* ── 侧栏 ── */
+  .sidebar {
+    width: 264px; flex: 0 0 264px; background: var(--bg-sidebar); border-right: 1px solid var(--line);
+    display: flex; flex-direction: column; min-height: 0; padding: 10px 10px 8px;
+  }
+  .sb-top { display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 10px 8px; }
+  .brand { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 650; letter-spacing: -.01em; color: var(--text); }
+  .brand .mark { width: 24px; height: 24px; border-radius: 7px; background: var(--text); color: var(--bg); display: grid; place-items: center; }
+  .brand .mark svg { width: 15px; height: 15px; }
+  .sb-iconbtn { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: var(--text-2); }
+  .sb-iconbtn:hover { background: var(--bg-hover); color: var(--text); }
+  .sb-iconbtn .ic { width: 17px; height: 17px; }
+
+  .sb-search { display: none; margin: 0 2px 8px; }
+  .sb-search.on { display: block; }
+  .sb-search input {
+    width: 100%; height: 32px; border-radius: 9px; border: 1px solid var(--line-strong);
+    background: var(--bg-elev); padding: 0 10px; font-size: 13px; outline: none;
+  }
+  .sb-search input::placeholder { color: var(--text-3); }
+
+  .sb-nav { display: flex; flex-direction: column; gap: 1px; }
+  .sb-item {
+    height: 34px; border-radius: 9px; padding: 0 9px; display: flex; align-items: center; gap: 10px;
+    font-size: 13.5px; font-weight: 500; color: var(--text); text-align: left; width: 100%;
+  }
+  .sb-item .ic { width: 17px; height: 17px; color: var(--text-2); }
+  .sb-item:hover { background: var(--bg-hover); }
+  .sb-item .kbd-hint { margin-left: auto; font-size: 11px; color: var(--text-3); font-family: "Cascadia Mono", Consolas, monospace; letter-spacing: -.02em; }
+  .sb-item.on { background: var(--bg-active); font-weight: 600; }
+
+  .sb-scroll { flex: 1 1 auto; overflow-y: auto; min-height: 0; margin: 6px -4px 0; padding: 0 4px 8px; }
+  .sb-label { font-size: 11.5px; font-weight: 600; color: var(--text-3); padding: 14px 10px 5px; letter-spacing: .02em; }
+  .proj-row {
+    height: 32px; width: 100%; border-radius: 8px; display: flex; align-items: center; gap: 5px;
+    padding: 0 8px 0 6px; font-size: 13.5px; font-weight: 600; color: var(--text); text-align: left;
+  }
+  .proj-row:hover { background: var(--bg-hover); }
+  .proj-row .chev { width: 13px; height: 13px; color: var(--text-3); transition: transform .12s; }
+  .proj-row .ic { width: 16px; height: 16px; color: var(--text-2); }
+  .proj.collapsed .chev { transform: rotate(-90deg); }
+  .proj.collapsed .proj-list { display: none; }
+  .thread {
+    height: 32px; width: 100%; border-radius: 8px; display: flex; align-items: center; gap: 8px;
+    padding: 0 8px 0 28px; font-size: 13.5px; color: var(--text-2); text-align: left;
+  }
+  .thread:hover { background: var(--bg-hover); color: var(--text); }
+  .thread.on { background: var(--bg-active); color: var(--text); font-weight: 550; }
+  .thread .t-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .thread .t-time { font-size: 11.5px; color: var(--text-3); flex: 0 0 auto; }
+  .spin { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--line-strong); border-top-color: var(--accent); animation: spin .8s linear infinite; flex: 0 0 auto; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .sb-bottom { flex: 0 0 auto; border-top: 1px solid var(--line); margin-top: 4px; padding: 8px 2px 2px; }
+  .env-line { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); padding: 2px 9px 8px; white-space: nowrap; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); flex: 0 0 auto; display: inline-block; }
+  .dot.ok { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.err { background: var(--err); }
+  .sep { color: var(--line-strong); margin: 0 1px; }
+
+  /* ── 主区 ── */
+  .main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+  .topbar {
+    height: 52px; flex: 0 0 52px; display: flex; align-items: center; gap: 10px;
+    padding: 0 14px 0 22px; border-bottom: 1px solid var(--line); background: var(--bg);
+  }
+  .tb-title { font-size: 14px; font-weight: 550; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tb-sub { font-size: 12.5px; color: var(--text-3); white-space: nowrap; }
+  .tb-dot { color: var(--line-strong); }
+  .tb-right { margin-left: auto; display: flex; align-items: center; gap: 2px; }
+  .tb-btn { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; color: var(--text-2); }
+  .tb-btn:hover { background: var(--bg-hover); color: var(--text); }
+  .tb-btn .ic { width: 17px; height: 17px; }
+  .tb-btn.on { background: var(--bg-active); color: var(--text); }
+
+  .workspace { flex: 1 1 auto; min-height: 0; display: flex; }
+  .content { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
+  .view { flex: 1 1 auto; min-height: 0; display: none; flex-direction: column; }
+  .view.on { display: flex; }
+
+  /* ── 首页 ── */
+  .home { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; padding: 24px 32px 32px; }
+  .home-inner { width: 100%; max-width: 720px; margin: auto; padding-bottom: 5vh; }
+  .home h1 { font-size: 30px; font-weight: 620; letter-spacing: -.025em; color: var(--text); text-align: center; }
+  .home .lead { margin-top: 10px; text-align: center; font-size: 14px; color: var(--text-2); }
+  .home-composer-slot { margin-top: 30px; }
+  .suggests { margin-top: 18px; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+  .sugg {
+    height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--text-2); font-size: 13px; display: inline-flex; align-items: center; gap: 6px;
+    transition: background .12s, color .12s, border-color .12s;
+  }
+  .sugg .ic { width: 14px; height: 14px; color: var(--text-3); }
+  .sugg:hover { background: var(--bg-subtle); color: var(--text); border-color: var(--line-strong); }
+
+  /* ── 输入框 ── */
+  .composer {
+    background: var(--bg-elev); border: 1px solid var(--line-strong); border-radius: 20px;
+    box-shadow: var(--shadow-composer); padding: 10px 12px 10px 14px;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .composer:focus-within { border-color: var(--text-3); }
+  .c-ctx { display: flex; align-items: center; gap: 2px; height: 26px; }
+  .c-ctx-btn {
+    height: 26px; padding: 0 7px; border-radius: 7px; display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12.5px; color: var(--text-2);
+  }
+  .c-ctx-btn:hover { background: var(--bg-hover); color: var(--text); }
+  .c-ctx-btn .ic { width: 15px; height: 15px; }
+  .c-ctx-btn .chev { width: 12px; height: 12px; color: var(--text-3); }
+  .c-input {
+    display: block; width: 100%; border: 0; outline: none; resize: none; background: transparent;
+    font-size: 15px; line-height: 1.55; color: var(--text); padding: 6px 2px 8px;
+    min-height: 50px; max-height: 160px;
+  }
+  .c-input::placeholder { color: var(--text-3); }
+  .c-input:focus-visible { outline: none; }
+  .c-bar { display: flex; align-items: center; gap: 2px; margin-top: 2px; }
+  .c-icon {
+    width: 32px; height: 32px; border-radius: 999px; display: grid; place-items: center; color: var(--text-2);
+  }
+  .c-icon:hover { background: var(--bg-hover); color: var(--text); }
+  .c-icon .ic { width: 18px; height: 18px; }
+  .c-icon.rec { color: var(--accent); }
+  .c-chip {
+    height: 30px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line);
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-2);
+    margin-left: 2px;
+  }
+  .c-chip:hover { background: var(--bg-hover); color: var(--text); }
+  .c-chip .ic { width: 14px; height: 14px; }
+  .c-chip .chev { width: 12px; height: 12px; color: var(--text-3); }
+  .c-right { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+  .send {
+    width: 32px; height: 32px; border-radius: 999px; background: var(--send-bg); color: var(--send-fg);
+    display: grid; place-items: center; transition: opacity .12s, transform .12s;
+  }
+  .send:hover { opacity: .88; }
+  .send:active { transform: scale(.95); }
+  .send:disabled { opacity: .28; cursor: default; }
+  .send .ic { width: 17px; height: 17px; stroke-width: 1.9; }
+
+  /* ── 会话 ── */
+  .thread-view { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  .t-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 24px 32px 10px; }
+  .t-inner { max-width: 760px; margin: 0 auto; }
+  .msg-user { display: flex; justify-content: flex-end; margin: 6px 0 22px; }
+  .bubble {
+    background: var(--bubble); border-radius: 18px; padding: 10px 14px; max-width: 78%;
+    font-size: 14.5px; line-height: 1.6; color: var(--text); white-space: pre-wrap;
+  }
+  .msg-a { font-size: 14.5px; line-height: 1.75; color: var(--text); margin: 10px 0 12px; }
+  .msg-a strong { font-weight: 600; }
+  .msg-a code, .set-desc code {
+    font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px;
+    background: var(--bg-subtle); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px;
+  }
+  .msg-cap { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-3); margin: 4px 0 8px; }
+  .msg-cap .ic { width: 14px; height: 14px; }
+  .msg-cap .tag {
+    font-size: 11.5px; padding: 1px 7px; border-radius: 5px; background: var(--bg-subtle);
+    border: 1px solid var(--line); color: var(--text-2);
+  }
+
+  .tool-card { border: 1px solid var(--line); border-radius: 12px; background: var(--bg-elev); margin: 8px 0 12px; overflow: hidden; }
+  .tool-head { width: 100%; display: flex; align-items: center; gap: 8px; padding: 9px 12px; font-size: 13px; color: var(--text-2); text-align: left; }
+  .tool-head:hover { background: var(--bg-subtle); }
+  .tool-head .ic { width: 15px; height: 15px; color: var(--text-3); }
+  .tool-head .tchev { width: 13px; height: 13px; color: var(--text-3); transition: transform .12s; }
+  .tool-card.open .tchev { transform: rotate(90deg); }
+  .tool-head .tname { color: var(--text); font-weight: 500; }
+  .tool-head .tmeta { margin-left: auto; font-size: 11.5px; color: var(--text-3); font-family: "Cascadia Mono", Consolas, monospace; }
+  .tool-body { display: none; border-top: 1px solid var(--line); padding: 5px 0; }
+  .tool-card.open .tool-body { display: block; }
+  .tool-item { display: flex; gap: 9px; padding: 6px 12px; align-items: flex-start; }
+  .tool-item .ic { width: 14px; height: 14px; color: var(--text-3); margin-top: 3px; }
+  .tool-item .ti-main { min-width: 0; flex: 1 1 auto; }
+  .tool-item .ti-cmd { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12.5px; color: var(--text); word-break: break-all; }
+  .tool-item .ti-out { font-size: 12px; color: var(--text-3); margin-top: 2px; }
+  .tool-item .ti-time { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: var(--text-3); margin-left: 8px; flex: 0 0 auto; }
+
+  .msg-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--text-3); margin: 10px 0 2px; }
+  .msg-meta .mm-txt { display: inline-flex; align-items: center; gap: 5px; }
+  .msg-meta .mm-txt .ic { width: 13px; height: 13px; }
+  .mm-actions { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; }
+  .mm-btn {
+    height: 26px; padding: 0 7px; border-radius: 7px; display: inline-flex; align-items: center; gap: 5px;
+    font-size: 12px; color: var(--text-3);
+  }
+  .mm-btn:hover { background: var(--bg-hover); color: var(--text); }
+  .mm-btn .ic { width: 13px; height: 13px; }
+  .msg-error { color: var(--err); font-size: 13px; margin: 8px 0; display: flex; gap: 6px; align-items: center; }
+  .msg-error .ic { width: 14px; height: 14px; }
+
+  .t-composer { padding: 6px 32px 18px; flex: 0 0 auto; }
+  .t-composer .composer { max-width: 760px; margin: 0 auto; }
+  .t-composer .c-input { min-height: 24px; }
+  .thinking { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-3); padding: 8px 0; }
+
+  /* ── 右侧审阅面板 ── */
+  .inspector {
+    width: 344px; flex: 0 0 344px; border-left: 1px solid var(--line); background: var(--bg);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .inspector.hidden { display: none; }
+  .insp-head { height: 46px; flex: 0 0 46px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--line); }
+  .insp-tabs { display: flex; gap: 2px; padding: 3px; background: var(--bg-subtle); border-radius: 9px; }
+  .insp-tab { height: 25px; padding: 0 10px; border-radius: 7px; font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
+  .insp-tab:hover { color: var(--text); }
+  .insp-tab.on { background: var(--bg-elev); color: var(--text); font-weight: 550; box-shadow: var(--shadow-tab); }
+  .insp-close { margin-left: auto; width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--text-3); }
+  .insp-close:hover { background: var(--bg-hover); color: var(--text); }
+  .insp-close .ic { width: 15px; height: 15px; }
+  .insp-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 14px 16px 20px; }
+  .insp-sec { font-size: 11.5px; font-weight: 600; color: var(--text-3); letter-spacing: .02em; margin: 16px 0 8px; }
+  .insp-sec:first-child { margin-top: 2px; }
+
+  .kv { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .kv:last-child { border-bottom: 0; }
+  .kv .kv-main { min-width: 0; flex: 1 1 auto; }
+  .kv .kv-t { font-size: 13px; color: var(--text); display: flex; align-items: center; gap: 7px; }
+  .kv .kv-s { font-size: 12px; color: var(--text-3); margin-top: 1px; word-break: break-all; }
+  .kv .kv-r { flex: 0 0 auto; font-size: 12px; color: var(--text-3); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .pill { font-size: 11.5px; padding: 2px 7px; border-radius: 999px; background: var(--bg-subtle); border: 1px solid var(--line); color: var(--text-2); white-space: nowrap; }
+  .pill.ok { color: var(--ok); border-color: transparent; background: rgba(44, 154, 94, .1); }
+  .pill.err { color: var(--err); border-color: transparent; background: rgba(206, 69, 59, .1); }
+  .pill.accent { color: var(--accent); border-color: transparent; background: rgba(47, 111, 237, .1); }
+
+  .recent-item { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 6px; border-radius: 8px; text-align: left; }
+  .recent-item:hover { background: var(--bg-hover); }
+  .recent-item .ri-t { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .recent-item .ri-time { font-size: 11.5px; color: var(--text-3); flex: 0 0 auto; }
+  .recent-item .ic { width: 14px; height: 14px; color: var(--ok); }
+
+  .tl { position: relative; padding-left: 20px; }
+  .tl::before { content: ""; position: absolute; left: 4px; top: 8px; bottom: 10px; width: 1px; background: var(--line); }
+  .tl-item { position: relative; padding: 0 0 16px; }
+  .tl-item:last-child { padding-bottom: 4px; }
+  .tl-dot {
+    position: absolute; left: -20px; top: 3px; width: 9px; height: 9px; border-radius: 50%;
+    background: var(--bg); border: 1.5px solid var(--line-strong);
+  }
+  .tl-item.ok .tl-dot { background: var(--ok); border-color: var(--ok); }
+  .tl-item.run .tl-dot { border-color: var(--accent); border-top-color: transparent; background: transparent; animation: spin .8s linear infinite; }
+  .tl-item.fail .tl-dot { background: var(--err); border-color: var(--err); }
+  .tl-t { font-size: 13px; color: var(--text); display: flex; align-items: baseline; gap: 8px; }
+  .tl-time { margin-left: auto; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; color: var(--text-3); flex: 0 0 auto; }
+  .tl-s { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: var(--text-3); margin-top: 3px; word-break: break-all; line-height: 1.5; }
+
+  .empty { text-align: center; padding: 34px 12px 20px; color: var(--text-3); }
+  .empty .ic { width: 22px; height: 22px; margin-bottom: 8px; color: var(--text-3); }
+  .empty .e-t { font-size: 13px; color: var(--text-2); }
+  .empty .e-s { font-size: 12px; margin-top: 4px; line-height: 1.6; }
+
+  .diff-card { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--code-bg); margin-bottom: 12px; }
+  .diff-head { display: flex; align-items: center; gap: 7px; padding: 8px 11px; background: var(--bg-elev); border-bottom: 1px solid var(--line); font-size: 12.5px; }
+  .diff-head .ic { width: 14px; height: 14px; color: var(--text-3); }
+  .diff-head .df-name { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .diff-head .df-stat { margin-left: auto; display: inline-flex; gap: 6px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; flex: 0 0 auto; }
+  .df-stat .plus { color: var(--ok); }
+  .df-stat .minus { color: var(--err); }
+  .diff-body { overflow-x: auto; padding: 4px 0; }
+  .dline { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; line-height: 1.7; white-space: pre; padding: 0 11px; color: var(--text-2); }
+  .dline.add { background: var(--add-bg); color: var(--add-fg); }
+  .dline.del { background: var(--del-bg); color: var(--del-fg); }
+  .dline.hunk { color: var(--text-3); background: var(--bg-subtle); padding-top: 2px; padding-bottom: 2px; margin: 3px 0; }
+
+  /* ── 工作台 ── */
+  .wb { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 32px 40px 40px; }
+  .wb-inner { max-width: 840px; margin: 0 auto; }
+  .wb-head { display: flex; align-items: flex-end; gap: 14px; margin-bottom: 22px; }
+  .wb-head h1 { font-size: 24px; font-weight: 620; letter-spacing: -.02em; }
+  .wb-head p { font-size: 13.5px; color: var(--text-2); margin-top: 5px; }
+  .btn-primary {
+    margin-left: auto; height: 34px; padding: 0 14px; border-radius: 999px; background: var(--send-bg); color: var(--send-fg);
+    font-size: 13px; font-weight: 550; display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto;
+  }
+  .btn-primary:hover { opacity: .88; }
+  .btn-primary .ic { width: 15px; height: 15px; }
+  .wb-group { font-size: 12px; font-weight: 600; color: var(--text-3); margin: 18px 0 6px 2px; display: flex; align-items: center; gap: 6px; }
+  .wb-list { border: 1px solid var(--line); border-radius: 14px; background: var(--bg-elev); overflow: hidden; }
+  .task-row { width: 100%; display: flex; align-items: center; gap: 11px; padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--line); }
+  .task-row:last-child { border-bottom: 0; }
+  .task-row:hover { background: var(--bg-hover); }
+  .task-row.on { background: var(--bg-active); }
+  .task-row .st { width: 18px; height: 18px; display: grid; place-items: center; flex: 0 0 auto; }
+  .task-row .st .ic { width: 17px; height: 17px; }
+  .st.done { color: var(--ok); }
+  .st.run { color: var(--accent); }
+  .st.fail { color: var(--err); }
+  .st.queue { color: var(--text-3); }
+  .task-row .tr-main { min-width: 0; flex: 1 1 auto; }
+  .task-row .tr-t { font-size: 13.5px; font-weight: 550; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task-row .tr-s { font-size: 12px; color: var(--text-3); margin-top: 2px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .task-row .tr-s .ic { width: 12px; height: 12px; }
+  .task-row .tr-time { font-size: 11.5px; color: var(--text-3); flex: 0 0 auto; }
+  .task-detail { margin-top: 20px; border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; background: var(--bg-elev); }
+  .task-detail h2 { font-size: 15px; font-weight: 600; }
+  .task-detail .td-desc { font-size: 13px; color: var(--text-2); margin-top: 5px; }
+  .td-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .td-actions { display: flex; gap: 8px; margin-top: 14px; }
+  .btn-ghost {
+    height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-strong);
+    font-size: 12.5px; color: var(--text); display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn-ghost:hover { background: var(--bg-hover); }
+  .btn-ghost .ic { width: 14px; height: 14px; color: var(--text-2); }
+
+  /* ── 设置 ── */
+  .settings-view { flex: 1 1 auto; min-height: 0; display: flex; }
+  .set-nav { width: 208px; flex: 0 0 208px; padding: 30px 12px 20px 24px; overflow-y: auto; }
+  .set-nav h1 { font-size: 22px; font-weight: 620; letter-spacing: -.02em; margin-bottom: 16px; padding-left: 10px; }
+  .set-tab { height: 32px; width: 100%; border-radius: 8px; padding: 0 10px; display: flex; align-items: center; font-size: 13.5px; color: var(--text-2); text-align: left; }
+  .set-tab:hover { background: var(--bg-hover); color: var(--text); }
+  .set-tab.on { background: var(--bg-active); color: var(--text); font-weight: 550; }
+  .set-pane { flex: 1 1 auto; min-width: 0; overflow-y: auto; padding: 34px 36px 48px 28px; }
+  .set-inner { max-width: 660px; }
+  .set-sec { display: none; }
+  .set-sec.on { display: block; }
+  .set-h { font-size: 22px; font-weight: 620; letter-spacing: -.02em; }
+  .set-lead { font-size: 13.5px; color: var(--text-2); margin-top: 6px; margin-bottom: 8px; }
+  .set-group { font-size: 12px; font-weight: 600; color: var(--text-3); letter-spacing: .02em; margin: 26px 0 4px; }
+  .set-row { display: flex; align-items: center; gap: 24px; padding: 14px 0; border-bottom: 1px solid var(--line); }
+  .set-row:last-child { border-bottom: 0; }
+  .set-l { min-width: 0; flex: 1 1 auto; }
+  .set-l .sl-t { font-size: 14px; font-weight: 500; color: var(--text); }
+  .set-l .sl-d { font-size: 12.5px; color: var(--text-2); margin-top: 3px; line-height: 1.55; }
+  .set-r { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
+
+  .tgl { width: 38px; height: 22px; border-radius: 999px; background: var(--line-strong); position: relative; transition: background .16s; flex: 0 0 auto; }
+  .tgl::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .22); transition: transform .16s, background .16s; }
+  .tgl.on { background: var(--text); }
+  .tgl.on::after { transform: translateX(16px); background: var(--bg); }
+  [data-theme="dark"] .tgl::after { background: #D8D5CE; }
+
+  .seg { display: flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--bg-subtle); }
+  .seg button { height: 28px; padding: 0 12px; border-radius: 8px; font-size: 12.5px; color: var(--text-2); }
+  .seg button.on { background: var(--bg-elev); color: var(--text); font-weight: 550; box-shadow: var(--shadow-tab); }
+  .kbd { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg-subtle); color: var(--text-2); white-space: nowrap; }
+  .select-look { height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--bg-elev); font-size: 12.5px; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
+  .select-look .chev { width: 12px; height: 12px; color: var(--text-3); }
+
+  /* ── 语音 HUD ── */
+  .hud {
+    position: fixed; left: 50%; bottom: 104px; z-index: 60; width: 468px;
+    transform: translate(-50%, 10px); opacity: 0; pointer-events: none;
+    background: var(--bg-elev); border: 1px solid var(--line-strong); border-radius: 18px;
+    box-shadow: var(--shadow-float); padding: 13px 16px; display: flex; align-items: center; gap: 13px;
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  .hud.on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+  .hud .mic-orb { width: 38px; height: 38px; border-radius: 50%; background: var(--send-bg); color: var(--send-fg); display: grid; place-items: center; flex: 0 0 auto; }
+  .hud .mic-orb .ic { width: 18px; height: 18px; }
+  .bars { display: inline-flex; align-items: center; gap: 3px; height: 22px; flex: 0 0 auto; }
+  .bars i { width: 3px; border-radius: 2px; background: var(--text); height: 6px; animation: bar 1s ease-in-out infinite; }
+  .bars i:nth-child(2) { animation-delay: .12s; }
+  .bars i:nth-child(3) { animation-delay: .24s; }
+  .bars i:nth-child(4) { animation-delay: .36s; }
+  .bars i:nth-child(5) { animation-delay: .48s; }
+  .hud.paused .bars i { animation-play-state: paused; opacity: .35; height: 6px; }
+  @keyframes bar { 0%, 100% { height: 6px; } 50% { height: 20px; } }
+  .hud .hud-main { min-width: 0; flex: 1 1 auto; }
+  .hud .hud-t { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .hud .hud-s { font-size: 12.5px; color: var(--text-2); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hud .hud-esc { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--text-3); }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 30px; z-index: 70; transform: translate(-50%, 8px);
+    background: var(--text); color: var(--bg); font-size: 12.5px; padding: 8px 14px; border-radius: 10px;
+    opacity: 0; pointer-events: none; transition: opacity .16s, transform .16s; white-space: nowrap;
+  }
+  .toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 1240px) {
+    .inspector { width: 312px; flex-basis: 312px; }
+  }
+  @media (max-width: 1080px) {
+    .inspector { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M4 10v4M8.5 6v12M13 3v18M17.5 7v10M21 10v4" stroke-width="2.2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3Z"/><path d="M19 11a7 7 0 0 1-14 0"/><path d="M12 18v3"/></symbol>
+  <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="10" rx="2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="i-chev-d" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-route" viewBox="0 0 24 24"><path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.8-1.1 2-1.7 3.3-1.7H22"/><path d="m18 2 4 4-4 4"/><path d="M2 6h1.9c1.5 0 2.9.9 3.6 2.2"/><path d="M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/><path d="m18 14 4 4-4 4"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/><path d="M19 16v4M17 18h4"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 10v4h3l5 4V6L7 10Z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+  <symbol id="i-check-c" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-x-c" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6M15 9l-6 6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 8 4 4-4 4M12 16h6"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6Z"/><path d="M14 3v4h4"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-4 4-8 4"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7Z"/></symbol>
+</svg>
+
+<div class="app">
+  <!-- ══ 侧栏 ══ -->
+  <aside class="sidebar">
+    <div class="sb-top">
+      <div class="brand">
+        <span class="mark"><svg class="ic"><use href="#i-wave"/></svg></span>
+        <span>voicework</span>
+      </div>
+      <button class="sb-iconbtn" id="searchBtn" title="搜索对话"><svg class="ic"><use href="#i-search"/></svg></button>
+    </div>
+    <div class="sb-search" id="sbSearch"><input id="searchInput" placeholder="搜索对话…" autocomplete="off"></div>
+    <nav class="sb-nav">
+      <button class="sb-item" data-act="new"><svg class="ic"><use href="#i-plus"/></svg>新建对话</button>
+      <button class="sb-item" data-act="voice"><svg class="ic"><use href="#i-mic"/></svg>语音聆听<span class="kbd-hint">Ctrl Alt Space</span></button>
+      <button class="sb-item" data-page="workbench"><svg class="ic"><use href="#i-tasks"/></svg>工作台</button>
+    </nav>
+    <div class="sb-scroll" id="sbScroll"></div>
+    <div class="sb-bottom">
+      <div class="env-line"><span class="dot ok"></span>opencode 在线<span class="sep">·</span>模型 3/3<span class="sep">·</span>热键已注册</div>
+      <button class="sb-item" data-page="settings"><svg class="ic"><use href="#i-gear"/></svg>设置</button>
+    </div>
+  </aside>
+
+  <!-- ══ 主区 ══ -->
+  <div class="main">
+    <header class="topbar">
+      <span class="tb-title" id="tbTitle">新对话</span>
+      <span class="tb-sub" id="tbSub"></span>
+      <div class="tb-right">
+        <button class="tb-btn" id="themeBtn" title="切换浅色 / 深色"><svg class="ic"><use href="#i-moon"/></svg></button>
+        <button class="tb-btn on" id="inspBtn" title="显示 / 隐藏右侧面板"><svg class="ic"><use href="#i-panel"/></svg></button>
+        <button class="tb-btn" id="moreBtn" title="更多"><svg class="ic"><use href="#i-more"/></svg></button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <div class="content">
+        <!-- 首页 -->
+        <section class="view on" id="view-home">
+          <div class="home">
+            <div class="home-inner">
+              <h1>今天要我做点什么？</h1>
+              <p class="lead">说一句话，或直接输入。需要工具和实时信息的事交给 Agent，其余直接回答。</p>
+              <div class="home-composer-slot" id="homeComposerSlot"></div>
+              <div class="suggests" id="suggests">
+                <button class="sugg" data-say="帮我整理一下桌面，把图片和文档分开放"><svg class="ic"><use href="#i-folder"/></svg>整理桌面文件</button>
+                <button class="sugg" data-say="今天珠海的天气怎么样？"><svg class="ic"><use href="#i-globe"/></svg>今天珠海的天气怎么样？</button>
+                <button class="sugg" data-say="打开记事本，输入 hello 123"><svg class="ic"><use href="#i-monitor"/></svg>打开记事本输入一行字</button>
+                <button class="sugg" data-say="把设置页的开关改成立即保存"><svg class="ic"><use href="#i-terminal"/></svg>把设置页改成立即保存</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 会话 -->
+        <section class="view" id="view-thread">
+          <div class="thread-view">
+            <div class="t-scroll" id="tScroll"><div class="t-inner" id="tInner"></div></div>
+            <div class="t-composer" id="threadComposerSlot"></div>
+          </div>
+        </section>
+
+        <!-- 工作台 -->
+        <section class="view" id="view-workbench">
+          <div class="wb">
+            <div class="wb-inner">
+              <div class="wb-head">
+                <div>
+                  <h1>工作台</h1>
+                  <p>把任务交给多个 Agent 并行执行，每个任务一个隔离的 git worktree。</p>
+                </div>
+                <button class="btn-primary" id="newTaskBtn"><svg class="ic"><use href="#i-plus"/></svg>新建任务</button>
+              </div>
+              <div id="wbList"></div>
+              <div class="task-detail" id="wbDetail"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 设置 -->
+        <section class="view" id="view-settings">
+          <div class="settings-view">
+            <nav class="set-nav">
+              <h1>设置</h1>
+              <button class="set-tab on" data-set="general">通用</button>
+              <button class="set-tab" data-set="appearance">外观</button>
+              <button class="set-tab" data-set="voice">语音与路由</button>
+              <button class="set-tab" data-set="models">模型服务</button>
+              <button class="set-tab" data-set="agents">Agent 接入</button>
+              <button class="set-tab" data-set="about">关于</button>
+            </nav>
+            <div class="set-pane">
+              <div class="set-inner">
+                <div class="set-sec on" data-sec="general">
+                  <div class="set-h">通用</div>
+                  <p class="set-lead">改动即时生效，不需要保存。</p>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">关闭主窗口时隐藏到托盘</div><div class="sl-d">关闭后仍在后台监听热键与语音；关掉则直接退出进程。</div></div>
+                    <div class="set-r"><button class="tgl on" role="switch" aria-checked="true"></button></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">启动时打开主窗口</div><div class="sl-d">关闭后启动只留在系统托盘，下次启动生效。</div></div>
+                    <div class="set-r"><button class="tgl on" role="switch" aria-checked="true"></button></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">单实例保护</div><div class="sl-d">重复启动会唤醒已有窗口并退出，不会出现两个托盘图标。</div></div>
+                    <div class="set-r"><span class="pill ok">已启用</span></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">会话空闲超时</div><div class="sl-d">opencode 会话多久没有活动后释放。</div></div>
+                    <div class="set-r"><span class="kbd">300 秒</span></div>
+                  </div>
+                </div>
+
+                <div class="set-sec" data-sec="appearance">
+                  <div class="set-h">外观</div>
+                  <p class="set-lead">参考 Codex 桌面版：中性黑白灰表面、细描边与圆角、强调色只用于选中与关键交互。</p>
+                  <div class="set-group">主题</div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">颜色模式</div><div class="sl-d">浅色为默认；深色按层级区分侧栏、画布与浮层。</div></div>
+                    <div class="set-r">
+                      <div class="seg" id="themeSeg">
+                        <button data-theme-set="light" class="on">浅色</button>
+                        <button data-theme-set="dark">深色</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="set-group">字体</div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">界面字体</div><div class="sl-d">跟随系统无衬线（Segoe UI / 微软雅黑 UI）。</div></div>
+                    <div class="set-r"><span class="select-look">系统默认<svg class="ic chev"><use href="#i-chev-d"/></svg></span></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">代码字体</div><div class="sl-d">用于命令、会话 ID 与 Diff。</div></div>
+                    <div class="set-r"><span class="select-look">Cascadia Mono<svg class="ic chev"><use href="#i-chev-d"/></svg></span></div>
+                  </div>
+                </div>
+
+                <div class="set-sec" data-sec="voice">
+                  <div class="set-h">语音与路由</div>
+                  <p class="set-lead">语音与打字共用同一条链路：自动分流 → Agent 执行 → 语音播报。</p>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">语音播报回复</div><div class="sl-d">用 MiMo 流式 TTS 边收边播；关闭后只显示文字。</div></div>
+                    <div class="set-r"><button class="tgl on" role="switch" aria-checked="true"></button></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">自动分流</div><div class="sl-d">闲聊由 DeepSeek 直接回答；实时信息、文件与命令交给 opencode；界面操作交给电脑操控。</div></div>
+                    <div class="set-r"><button class="tgl on" role="switch" aria-checked="true"></button></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">语音热键</div><div class="sl-d">全局唤起聆听；活动状态下按 Esc 立即停止录音或播报。</div></div>
+                    <div class="set-r"><span class="kbd">Ctrl + Alt + Space</span></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">危险操作确认超时</div><div class="sl-d">超时未答复按拒绝处理。</div></div>
+                    <div class="set-r"><span class="kbd">8 秒</span></div>
+                  </div>
+                </div>
+
+                <div class="set-sec" data-sec="models">
+                  <div class="set-h">模型服务</div>
+                  <p class="set-lead">三类模型服务，密钥只显示掩码并写入本地 .env。</p>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">LLM</div><div class="sl-d">DeepSeek · <code>deepseek-flash</code> · api.deepseek.com</div></div>
+                    <div class="set-r"><span class="pill ok">已配置</span><span class="kbd">sk-••••••••</span></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">ASR</div><div class="sl-d">火山引擎流式语音识别 2.0 · 二遍识别</div></div>
+                    <div class="set-r"><span class="pill ok">已配置</span><span class="kbd">••••••••</span></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">TTS</div><div class="sl-d">小米 MiMo 流式合成 · <code>mimo-v2.5-tts</code></div></div>
+                    <div class="set-r"><span class="pill ok">已配置</span><span class="kbd">••••••••</span></div>
+                  </div>
+                </div>
+
+                <div class="set-sec" data-sec="agents">
+                  <div class="set-h">Agent 接入</div>
+                  <p class="set-lead">对话侧与工作台共用本机 Agent 能力。</p>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">opencode</div><div class="sl-d">对话 Agent 与工作台后端 · 127.0.0.1:28894</div></div>
+                    <div class="set-r"><span class="pill ok">在线</span></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">电脑操控 · dsh-skydive</div><div class="sl-d">视觉模型复用 DeepSeek · Node v22.23.4 · 原生桥已缓存</div></div>
+                    <div class="set-r"><span class="pill ok">就绪</span></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">MCP server</div><div class="sl-d">向 Claude Code、opencode 等工具提供 voicework_status / list_agents / speak。</div></div>
+                    <div class="set-r"><span class="pill">stdio</span></div>
+                  </div>
+                </div>
+
+                <div class="set-sec" data-sec="about">
+                  <div class="set-h">关于</div>
+                  <p class="set-lead">voicework 0.1.0 · 本地优先的桌面语音助手与 Agent 工作台。</p>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">云端模型</div><div class="sl-d">DeepSeek（对话与视觉）、火山 ASR、小米 MiMo TTS</div></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">本机能力</div><div class="sl-d">opencode、dsh-skydive 电脑操控、PySide6 桌面外壳</div></div>
+                  </div>
+                  <div class="set-row">
+                    <div class="set-l"><div class="sl-t">本页说明</div><div class="sl-d">这是 Codex 风格的界面演示稿，用于评估是否按此方向重写现有界面。</div></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- ══ 右侧审阅面板 ══ -->
+      <aside class="inspector" id="inspector">
+        <div class="insp-head">
+          <div class="insp-tabs" id="inspTabs"></div>
+          <button class="insp-close" id="inspClose" title="收起面板"><svg class="ic"><use href="#i-x"/></svg></button>
+        </div>
+        <div class="insp-body" id="inspBody"></div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- ══ 语音 HUD ══ -->
+<div class="hud" id="hud">
+  <div class="mic-orb"><svg class="ic"><use href="#i-mic"/></svg></div>
+  <div class="bars"><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="hud-main">
+    <div class="hud-t" id="hudTitle">正在聆听…</div>
+    <div class="hud-s" id="hudSub">说一句话，说完自动停止</div>
+  </div>
+  <div class="hud-esc"><span class="kbd">Esc</span>停止</div>
+</div>
+<div class="toast" id="toast"></div>
+
+<!-- ══ 输入框（首页与会话间移动复用） ══ -->
+<template id="composerTpl">
+  <div class="composer" id="composer">
+    <div class="c-ctx">
+      <button class="c-ctx-btn" id="ctxBtn" title="选择项目（演示）">
+        <svg class="ic"><use href="#i-folder"/></svg><span id="ctxName">voicework</span>
+        <svg class="ic chev"><use href="#i-chev-d"/></svg>
+      </button>
+    </div>
+    <textarea class="c-input" id="cInput" rows="1" placeholder="输入指令，或按 Ctrl+Alt+Space 说话…"></textarea>
+    <div class="c-bar">
+      <button class="c-icon" id="attachBtn" title="添加附件（演示）"><svg class="ic"><use href="#i-plus"/></svg></button>
+      <button class="c-chip" id="routeChip" title="路由策略"><svg class="ic"><use href="#i-route"/></svg>自动分流<svg class="ic chev"><use href="#i-chev-d"/></svg></button>
+      <button class="c-icon" id="micBtn" title="语音聆听"><svg class="ic"><use href="#i-mic"/></svg></button>
+      <div class="c-right">
+        <button class="c-chip" id="modelChip" title="模型"><svg class="ic"><use href="#i-spark"/></svg>DeepSeek Flash<svg class="ic chev"><use href="#i-chev-d"/></svg></button>
+        <button class="send" id="sendBtn" title="发送" disabled><svg class="ic"><use href="#i-arrow-up"/></svg></button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const fmt = (s) => esc(s)
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\n/g, '<br>');
+  const icon = (id, cls) => `<svg class="ic ${cls || ''}"><use href="#i-${id}"/></svg>`;
+
+  /* ── 数据 ── */
+  const PROJECTS = [
+    { name: 'voicework', threads: ['desktop', 'esc', 'autosave', 'weather', 'notepad'] },
+    { name: '记账小工具', threads: [] },
+  ];
+
+  const DIFF_ESC = [
+    { name: 'src/voicework/hotkey.py', plus: 18, minus: 2, lines: [
+      { t: 'hunk', v: '@@ -118,7 +121,23 @@' },
+      { t: 'ctx', v: ' class GlobalEscHotkey(GlobalHotkey):' },
+      { t: 'ctx', v: '     """只在活动状态注册 Esc，空闲时立即注销。"""' },
+      { t: 'del', v: '-    def start(self):' },
+      { t: 'del', v: '-        self._run_loop()' },
+      { t: 'add', v: '+    def set_armed(self, armed: bool) -> None:' },
+      { t: 'add', v: '+        if armed == self.armed:' },
+      { t: 'add', v: '+            return' },
+      { t: 'add', v: '+        self.armed = armed' },
+      { t: 'add', v: '+        if armed:' },
+      { t: 'add', v: '+            self._register()   # RegisterHotKey(VK_ESCAPE)' },
+      { t: 'add', v: '+        else:' },
+      { t: 'add', v: '+            self._unregister()' },
+    ] },
+    { name: 'src/voicework/ui/app.py', plus: 9, minus: 1, lines: [
+      { t: 'hunk', v: '@@ -452,2 +452,9 @@' },
+      { t: 'ctx', v: '     def _on_state_changed(self, state, detail):' },
+      { t: 'add', v: '+        self._esc_hotkey.set_armed(state in ACTIVE_STATES)' },
+      { t: 'ctx', v: '         self._last_state = (state, detail)' },
+    ] },
+  ];
+
+  const DIFF_AUTOSAVE = [
+    { name: 'src/voicework/ui/pages.py', plus: 26, minus: 14, lines: [
+      { t: 'hunk', v: '@@ -262,9 +262,14 @@' },
+      { t: 'del', v: '-        self._save_btn.clicked.connect(self._on_save)' },
+      { t: 'add', v: '+        self._tts_enabled.toggled.connect(self._on_save)' },
+      { t: 'add', v: '+        self._close_to_tray.toggled.connect(self._on_save)' },
+      { t: 'add', v: '+        self._idle.valueChanged.connect(self._debounce_save)' },
+      { t: 'ctx', v: '         for le in self._fields.values():' },
+      { t: 'add', v: '+            le.editingFinished.connect(self._on_save)' },
+    ] },
+  ];
+
+  const DIFF_CSV = [
+    { name: 'src/export.py', plus: 12, minus: 2, lines: [
+      { t: 'hunk', v: '@@ -1,5 +1,15 @@' },
+      { t: 'del', v: '-def export_rows(rows, path):' },
+      { t: 'del', v: "-    with open(path, 'w') as f:" },
+      { t: 'add', v: "+def export_rows(rows, path, fmt='csv'):" },
+      { t: 'add', v: '+    import csv' },
+      { t: 'add', v: "+    with open(path, 'w', newline='') as f:" },
+      { t: 'add', v: '+        writer = csv.DictWriter(f, cols)' },
+      { t: 'add', v: '+        writer.writeheader()' },
+      { t: 'add', v: '+        writer.writerows(rows)' },
+    ] },
+  ];
+
+  const THREADS = {
+    desktop: {
+      title: '整理桌面文件', project: 'voicework', time: '1 天', agent: 'opencode', status: 'done',
+      blocks: [
+        { t: 'user', v: '帮我整理一下桌面，把图片、文档分开放' },
+        { t: 'cap', v: '自动分流 · 需要操作文件，交给 opencode 执行', tag: 'opencode' },
+        { t: 'tools', title: '运行了 2 条命令', dur: '0.5s', open: true, items: [
+          { cmd: 'ls -la ~/Desktop', out: '12 个文件 · 3 张图片 · 4 个文档', ok: true, time: '0.4s' },
+          { cmd: 'mkdir -p 图片 文档 && mv *.png *.jpg 图片/ && mv *.pdf *.docx 文档/', out: '已移动 7 个文件', ok: true, time: '0.1s' },
+        ] },
+        { t: 'text', v: '已整理完毕：桌面上的文件按类型归到了 **图片** 和 **文档** 两个文件夹，原来的快捷方式保持不动。' },
+      ],
+      meta: 'opencode · ses_a1b2c3 · 0.5s',
+      steps: [
+        { name: '列出桌面文件', sub: 'ls -la ~/Desktop', ok: true, time: '0.4s' },
+        { name: '创建分类文件夹并移动', sub: 'mkdir -p 图片 文档', ok: true, time: '0.1s' },
+        { name: '写入历史记录', sub: 'history.jsonl', ok: true, time: '0.0s' },
+      ],
+      voice: { route: '自动分流 → opencode', tts: 'MiMo · 已播报 2 句', interrupt: '按 Esc 可打断播报' },
+      diff: null,
+    },
+    esc: {
+      title: '修复 Esc 无法停止录音', project: 'voicework', time: '2 小时', agent: 'opencode', status: 'done',
+      blocks: [
+        { t: 'user', v: '热键启动录音后按 Esc 没反应，加一个全局 Esc，只在录音/播报时生效，空闲时别占用' },
+        { t: 'cap', v: '自动分流 · 代码修改，交给 opencode 执行', tag: 'opencode' },
+        { t: 'tools', title: '编辑了 2 个文件 · 运行 1 条命令', dur: '18s', open: true, items: [
+          { cmd: '读取 src/voicework/hotkey.py、ui/app.py', out: '定位到未实现 Esc 监听', ok: true, time: '2s' },
+          { cmd: '编辑 hotkey.py（+18 −2）、app.py（+9 −1）', out: '新增 GlobalEscHotkey.set_armed()', ok: true, time: '12s' },
+          { cmd: 'pytest tests/test_single_instance.py -q', out: '3 passed', ok: true, time: '4s' },
+        ] },
+        { t: 'text', v: '改好了：把 Esc 做成按状态开关注册的 `set_armed()`，应用在进入聆听 / 思考 / 执行 / 播报时武装，回到空闲立即注销，所以平时不会抢占其他程序的 Esc。' },
+      ],
+      meta: 'opencode · ses_e5f6a7 · 18s',
+      steps: [
+        { name: '定位相关代码', sub: 'hotkey.py · app.py', ok: true, time: '2s' },
+        { name: '新增按状态开关注册', sub: 'class GlobalEscHotkey', ok: true, time: '12s' },
+        { name: '运行测试', sub: 'pytest -q', ok: true, time: '4s' },
+      ],
+      voice: { route: '自动分流 → opencode', tts: 'MiMo · 已播报 1 句', interrupt: '按 Esc 可打断' },
+      diff: DIFF_ESC,
+    },
+    autosave: {
+      title: '设置页改为自动保存', project: 'voicework', time: '5 小时', agent: 'opencode', status: 'done',
+      blocks: [
+        { t: 'user', v: '把设置页底部的保存按钮去掉，所有设置改成修改就立即保存' },
+        { t: 'cap', v: '自动分流 · 代码修改，交给 opencode 执行', tag: 'opencode' },
+        { t: 'tools', title: '编辑了 1 个文件 · 运行 1 条命令', dur: '22s', open: true, items: [
+          { cmd: '编辑 src/voicework/ui/pages.py（+26 −14）', out: '开关 toggled / 输入框 editingFinished / 数字框防抖 0.45s', ok: true, time: '16s' },
+          { cmd: 'pytest tests/test_settings_autosave.py -q', out: '6 passed', ok: true, time: '6s' },
+        ] },
+        { t: 'text', v: '已改成即时保存：开关拨动即写入 `settings.yaml` 并热重载；文本框与密钥框在回车或失焦时保存；数字框停止输入 0.45 秒后保存。底部改为「修改后自动保存」提示。' },
+      ],
+      meta: 'opencode · ses_c9d0e1 · 22s',
+      steps: [
+        { name: '移除保存按钮', sub: 'pages.py', ok: true, time: '4s' },
+        { name: '接入各控件信号', sub: 'toggled · editingFinished · debounce', ok: true, time: '12s' },
+        { name: '自动保存测试', sub: 'tests/test_settings_autosave.py', ok: true, time: '6s' },
+      ],
+      voice: { route: '自动分流 → opencode', tts: 'MiMo · 已播报 1 句', interrupt: '按 Esc 可打断' },
+      diff: DIFF_AUTOSAVE,
+    },
+    weather: {
+      title: '今天珠海的天气怎么样？', project: 'voicework', time: '昨天', agent: 'opencode', status: 'done',
+      blocks: [
+        { t: 'user', v: '今天珠海的天气怎么样？' },
+        { t: 'cap', v: '自动分流 · 需要实时信息，交给 Agent 执行', tag: 'opencode' },
+        { t: 'tools', title: '搜索了 1 次网页', dur: '4.2s', open: true, items: [
+          { cmd: 'web 搜索：珠海 今天 天气 12月21日', out: '读取 3 个结果 · 珠海市气象台', ok: true, time: '4.2s' },
+        ] },
+        { t: 'text', v: '珠海今天多云转晴，气温 **22～28℃**，东南风 3 级，紫外线偏强，出门记得防晒。' },
+      ],
+      meta: 'opencode · ses_w7h8i9 · 6s',
+      steps: [
+        { name: '联网检索', sub: '珠海 今天 天气', ok: true, time: '4.2s' },
+        { name: '整理结果', sub: '来源 3 条', ok: true, time: '1.8s' },
+      ],
+      voice: { route: '自动分流 → opencode（实时信息）', tts: 'MiMo · 已播报 1 句', interrupt: '按 Esc 可打断' },
+      diff: null,
+    },
+    notepad: {
+      title: '打开记事本输入一行字', project: 'voicework', time: '昨天', agent: 'dsh-skydive', status: 'done',
+      blocks: [
+        { t: 'user', v: '打开记事本，输入 hello 123' },
+        { t: 'cap', v: '自动分流 · 界面操作，交给电脑操控（dsh-skydive）', tag: '电脑操控' },
+        { t: 'tools', title: '执行了 4 步界面操作', dur: '14s', open: true, items: [
+          { cmd: 'capture + UIA 观察屏幕', out: '2560×1440 · 识别 38 个控件 · 106ms', ok: true, time: '0.3s' },
+          { cmd: '点击任务栏搜索并输入「记事本」', out: '已打开 记事本', ok: true, time: '4.1s' },
+          { cmd: '在编辑区输入 hello 123', out: '输入完成', ok: true, time: '6.2s' },
+          { cmd: '完工自审', out: '记事本内容匹配', ok: true, time: '3.4s' },
+        ] },
+        { t: 'text', v: '已在记事本里输入 `hello 123`，窗口保持打开。' },
+      ],
+      meta: 'dsh-skydive · 14s · 4 步',
+      steps: [
+        { name: '观察屏幕', sub: 'capture · UIA 控件树', ok: true, time: '0.3s' },
+        { name: '打开记事本', sub: 'click · type', ok: true, time: '4.1s' },
+        { name: '输入内容', sub: 'hello 123', ok: true, time: '6.2s' },
+        { name: '完工自审', sub: 'verify', ok: true, time: '3.4s' },
+      ],
+      voice: { route: '自动分流 → 电脑操控', tts: 'MiMo · 已播报 1 句', interrupt: '移动鼠标或按 Esc 可停止' },
+      diff: null,
+    },
+    hello: {
+      title: '你好', project: 'voicework', time: '昨天', agent: 'DeepSeek', status: 'done',
+      blocks: [
+        { t: 'user', v: '你好' },
+        { t: 'text', v: '你好呀，有什么可以帮你？' },
+      ],
+      meta: 'DeepSeek · 直接回答 · 0.6s',
+      steps: [],
+      voice: { route: '自动分流 → DeepSeek（直接回答）', tts: 'MiMo · 已播报 1 句', interrupt: '按 Esc 可打断' },
+      diff: null,
+      noTools: true,
+    },
+  };
+
+  const TASKS = [
+    { id: 'csv', title: '添加导出 CSV 功能', project: '记账小工具', branch: 'feat/csv-export', agent: 'opencode', status: 'running', group: '运行中', time: '12 分钟',
+      desc: '在账单列表页添加「导出 CSV」按钮，按当前筛选条件导出。独立 worktree 中执行，不影响主目录。',
+      diff: DIFF_CSV, hasDiff: true,
+      steps: [
+        { name: '读取账单列表与筛选逻辑', sub: 'src/pages/bills.py', ok: true, time: '6s' },
+        { name: '编写导出函数', sub: 'src/export.py', run: true, time: '进行中' },
+        { name: '补充单元测试', sub: 'tests/test_export.py', ok: false, time: '待执行' },
+      ] },
+    { id: 't-esc', title: '修复 Esc 无法停止录音', project: 'voicework', branch: 'fix/esc-hotkey', agent: 'opencode', status: 'done', group: '已完成', time: '2 小时',
+      desc: '活动状态注册全局 Esc，空闲时注销。', diff: DIFF_ESC, hasDiff: true, steps: [
+        { name: '修改 hotkey.py 与 app.py', sub: '+27 −3', ok: true, time: '18s' },
+        { name: '运行测试', sub: 'pytest -q', ok: true, time: '4s' },
+      ] },
+    { id: 't-auto', title: '设置页改为自动保存', project: 'voicework', branch: 'feat/autosave', agent: 'opencode', status: 'done', group: '已完成', time: '5 小时',
+      desc: '移除保存按钮，开关 / 输入框 / 数字框改动即保存。', diff: DIFF_AUTOSAVE, hasDiff: true, steps: [
+        { name: '修改 pages.py', sub: '+26 −14', ok: true, time: '22s' },
+        { name: '自动保存测试', sub: '6 passed', ok: true, time: '6s' },
+      ] },
+    { id: 't-deps', title: '升级依赖到最新版本', project: '记账小工具', branch: 'chore/deps', agent: 'opencode', status: 'failed', group: '失败', time: '1 天',
+      desc: 'pip 升级超时：网络不可达。', diff: null, hasDiff: false, error: '网络超时：pypi.org 连接被重置（已重试 3 次）', steps: [
+        { name: '解析依赖', sub: 'requirements.txt', ok: true, time: '2s' },
+        { name: '安装依赖', sub: 'pip install -U -r requirements.txt', fail: true, time: '30s' },
+      ] },
+  ];
+
+  /* ── 状态 ── */
+  const state = {
+    theme: 'light', view: 'home', threadId: null, threadOrigin: 'home',
+    inspOpen: true, inspTab: 'process', inspKind: 'home', inspCtx: null,
+    busy: false, taskId: 'csv', setSec: 'general',
+    voiceTimers: [], voiceStage: '',
+  };
+
+  /* ── 主题 ── */
+  function setTheme(th) {
+    state.theme = th;
+    document.documentElement.dataset.theme = th;
+    $('#themeBtn').innerHTML = `<svg class="ic"><use href="#i-${th === 'light' ? 'moon' : 'sun'}"/></svg>`;
+    $$('#themeSeg button').forEach((b) => b.classList.toggle('on', b.dataset.themeSet === th));
+  }
+  setTheme('light');
+
+  /* ── Toast ── */
+  let toastTimer = null;
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('on'), 1800);
+  }
+
+  /* ── 侧栏 ── */
+  function threadMatches(id) {
+    const q = ($('#searchInput').value || '').trim().toLowerCase();
+    if (!q) return true;
+    const t = THREADS[id];
+    return t && (t.title.toLowerCase().includes(q) || (t.project || '').toLowerCase().includes(q));
+  }
+  function renderSidebar() {
+    const scroll = $('#sbScroll');
+    let html = '<div class="sb-label">项目</div>';
+    PROJECTS.forEach((p, pi) => {
+      const ids = p.threads.filter((id) => THREADS[id] && threadMatches(id));
+      html += `<div class="proj" data-pi="${pi}">
+        <button class="proj-row"><svg class="ic chev"><use href="#i-chev-d"/></svg><svg class="ic"><use href="#i-folder"/></svg>${esc(p.name)}</button>
+        <div class="proj-list">`;
+      ids.forEach((id) => {
+        const t = THREADS[id];
+        html += `<button class="thread ${state.threadId === id && state.view === 'thread' ? 'on' : ''}" data-thread="${id}">
+          <span class="t-title">${esc(t.title)}</span>
+          ${t.status === 'running' ? '<span class="spin"></span>' : ''}
+          <span class="t-time">${esc(t.time || '')}</span></button>`;
+      });
+      html += '</div></div>';
+    });
+    const recents = Object.keys(THREADS).filter((id) => THREADS[id].recent && threadMatches(id));
+    if (recents.length) {
+      html += '<div class="sb-label">最近对话</div>';
+      recents.forEach((id) => {
+        const t = THREADS[id];
+        html += `<button class="thread ${state.threadId === id && state.view === 'thread' ? 'on' : ''}" data-thread="${id}">
+          <span class="t-title">${esc(t.title)}</span><span class="t-time">${esc(t.time || '')}</span></button>`;
+      });
+    }
+    if (!scroll.innerHTML || true) scroll.innerHTML = html;
+  }
+  $('#sbScroll').addEventListener('click', (e) => {
+    const projRow = e.target.closest('.proj-row');
+    if (projRow) { projRow.closest('.proj').classList.toggle('collapsed'); return; }
+    const th = e.target.closest('.thread');
+    if (th) openThread(th.dataset.thread);
+  });
+  $('#searchBtn').addEventListener('click', () => {
+    const box = $('#sbSearch');
+    box.classList.toggle('on');
+    if (box.classList.contains('on')) $('#searchInput').focus();
+    else { $('#searchInput').value = ''; renderSidebar(); }
+  });
+  $('#searchInput').addEventListener('input', renderSidebar);
+
+  /* ── 输入框 ── */
+  const comp = $('#composerTpl').content.firstElementChild;
+  const homeSlot = $('#homeComposerSlot');
+  const threadSlot = $('#threadComposerSlot');
+  homeSlot.appendChild(comp);
+  const cInput = $('#cInput');
+  const sendBtn = $('#sendBtn');
+
+  function syncSend() {
+    sendBtn.disabled = !cInput.value.trim() || state.busy;
+    cInput.style.height = 'auto';
+    cInput.style.height = Math.min(cInput.scrollHeight, 160) + 'px';
+  }
+  cInput.addEventListener('input', syncSend);
+  cInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); doSend(); }
+  });
+  sendBtn.addEventListener('click', doSend);
+  $('#micBtn').addEventListener('click', startVoice);
+  $('#attachBtn').addEventListener('click', () => toast('附件（演示）'));
+  $('#routeChip').addEventListener('click', () => toast('路由：自动分流 · 闲聊直接回答 / 工具交给 opencode / 界面交给电脑操控'));
+  $('#modelChip').addEventListener('click', () => toast('模型：DeepSeek Flash · 语音 MiMo · 电脑操控视觉复用 DeepSeek'));
+  $('#ctxBtn').addEventListener('click', () => toast('项目：' + (state.view === 'thread' && THREADS[state.threadId] ? THREADS[state.threadId].project || 'voicework' : 'voicework')));
+
+  /* ── 视图切换 ── */
+  function setTopbar(title, sub) {
+    $('#tbTitle').textContent = title;
+    $('#tbSub').innerHTML = sub ? `<span class="tb-dot"> · </span>${esc(sub)}` : '';
+  }
+  function showView(v) {
+    state.view = v;
+    $$('.view').forEach((el) => el.classList.toggle('on', el.id === 'view-' + (v === 'thread' ? 'thread' : v)));
+    const isSettings = v === 'settings';
+    $('#inspector').classList.toggle('hidden', !state.inspOpen || isSettings);
+    $('#inspBtn').style.display = isSettings ? 'none' : '';
+    $('#inspBtn').classList.toggle('on', state.inspOpen);
+  }
+  function newChat() {
+    state.threadId = null;
+    state.busy = false;
+    showView('home');
+    threadSlot.replaceChildren();
+    homeSlot.appendChild(comp);
+    cInput.value = '';
+    syncSend();
+    setTopbar('新对话', '');
+    $$('.sb-item').forEach((b) => b.classList.remove('on'));
+    $('#ctxName').textContent = 'voicework';
+    renderSidebar();
+    setInspector('home', null);
+    cInput.focus();
+  }
+  function setPage(page) {
+    state.threadId = null;
+    showView(page);
+    $$('.sb-item').forEach((b) => b.classList.toggle('on', b.dataset.page === page));
+    if (page === 'workbench') {
+      setTopbar('工作台', '3 个项目 · 4 个任务');
+      renderWorkbench();
+      setInspector('workbench', state.taskId);
+    } else if (page === 'settings') {
+      setTopbar('设置', '');
+      setInspector('settings', null);
+    }
+    renderSidebar();
+  }
+
+  function openThread(id) {
+    const t = THREADS[id];
+    if (!t) return;
+    state.threadId = id;
+    state.busy = false;
+    showView('thread');
+    threadSlot.appendChild(comp);
+    cInput.value = '';
+    syncSend();
+    setTopbar(t.title, t.agent === 'dsh-skydive' ? '电脑操控' : t.project || '');
+    $('#ctxName').textContent = t.project || 'voicework';
+    $$('.sb-item').forEach((b) => b.classList.remove('on'));
+    renderThread(t);
+    renderSidebar();
+    setInspector('thread', id);
+    $('#tScroll').scrollTop = 0;
+  }
+
+  /* ── 会话渲染 ── */
+  function renderBlock(b, ti) {
+    if (b.t === 'user') {
+      return `<div class="msg-user"><div class="bubble">${esc(b.v)}</div></div>`;
+    }
+    if (b.t === 'cap') {
+      return `<div class="msg-cap">${icon('route')}<span>${esc(b.v)}</span>${b.tag ? `<span class="tag">${esc(b.tag)}</span>` : ''}</div>`;
+    }
+    if (b.t === 'tools') {
+      const items = b.items.map((it) => `
+        <div class="tool-item">
+          ${icon(it.icon || 'terminal')}
+          <div class="ti-main"><div class="ti-cmd">${esc(it.cmd)}</div><div class="ti-out">${esc(it.out || '')}</div></div>
+          <span class="ti-time">${it.ok ? '' : ''}${esc(it.time || '')}</span>
+        </div>`).join('');
+      return `<div class="tool-card ${b.open ? 'open' : ''}">
+        <button class="tool-head" data-tool>
+          ${icon('chev-r', 'tchev')}${icon('terminal')}
+          <span class="tname">${esc(b.title)}</span>
+          <span class="tmeta">${esc(b.dur || '')}</span>
+        </button>
+        <div class="tool-body">${items}</div>
+      </div>`;
+    }
+    if (b.t === 'error') {
+      return `<div class="msg-error">${icon('x-c')}${esc(b.v)}</div>`;
+    }
+    return `<div class="msg-a">${fmt(b.v)}</div>`;
+  }
+
+  function renderThread(t) {
+    const hasTools = t.blocks.some((b) => b.t === 'tools');
+    const html = t.blocks.map(renderBlock).join('');
+    const meta = t.meta ? `
+      <div class="msg-meta">
+        <span class="mm-txt">${icon('spark')}${esc(t.meta)}</span>
+        <span class="mm-actions">
+          <button class="mm-btn" data-act="copy">${icon('copy')}复制</button>
+          <button class="mm-btn" data-act="speak">${icon('speaker')}朗读</button>
+          ${hasTools ? '' : `<button class="mm-btn" data-act="reassign">${icon('redo')}交给 Agent 重做</button>`}
+        </span>
+      </div>` : '';
+    const err = t.error ? renderBlock({ t: 'error', v: t.error }) : '';
+    $('#tInner').innerHTML = html + meta + err;
+  }
+
+  $('#tInner').addEventListener('click', (e) => {
+    const head = e.target.closest('.tool-head');
+    if (head) { head.closest('.tool-card').classList.toggle('open'); return; }
+    const act = e.target.closest('.mm-btn');
+    if (!act) return;
+    const t = THREADS[state.threadId];
+    if (!t) return;
+    if (act.dataset.act === 'copy') {
+      const txt = t.blocks.filter((b) => b.t === 'text').map((b) => b.v).join('\n');
+      navigator.clipboard && navigator.clipboard.writeText(txt).catch(() => {});
+      toast('已复制回复');
+    } else if (act.dataset.act === 'speak') {
+      toast('正在播报（演示）');
+    } else if (act.dataset.act === 'reassign') {
+      toast('已交给 opencode 重做（演示）');
+    }
+  });
+
+  /* ── 发送与模拟回复 ── */
+  function draftThread(text) {
+    const id = 'draft-' + Date.now();
+    const title = text.length > 16 ? text.slice(0, 16) + '…' : text;
+    THREADS[id] = {
+      title, project: 'voicework', time: '刚刚', recent: true, status: 'done', agent: 'DeepSeek',
+      blocks: [], meta: '', steps: [], diff: null, noTools: true,
+      voice: { route: '自动分流 → DeepSeek（直接回答）', tts: 'MiMo · 已播报 1 句', interrupt: '按 Esc 可打断' },
+    };
+    state.threadId = id;
+    showView('thread');
+    threadSlot.appendChild(comp);
+    cInput.value = '';
+    syncSend();
+    setTopbar(title, 'voicework');
+    $('#ctxName').textContent = 'voicework';
+  }
+
+  function scriptedReply(text) {
+    if (/天气|气温|下雨|新闻|股价|汇率|搜索|查一下|最新/.test(text)) {
+      return {
+        agent: 'opencode', meta: 'opencode · ses_new01 · 6s',
+        blocks: [
+          { t: 'cap', v: '自动分流 · 需要实时信息，交给 Agent 执行', tag: 'opencode' },
+          { t: 'tools', title: '搜索了 1 次网页', dur: '4.2s', open: true, items: [
+            { cmd: 'web 搜索：' + text.replace(/[？?]/g, ''), out: '读取 3 个结果', ok: true, time: '4.2s' },
+          ] },
+          { t: 'text', v: '查到了：今天多云转晴，**22～28℃**，东南风 3 级，紫外线偏强，出门记得防晒。' },
+        ],
+        steps: [
+          { name: '联网检索', sub: text.replace(/[？?]/g, ''), ok: true, time: '4.2s' },
+          { name: '整理结果', sub: '来源 3 条', ok: true, time: '1.8s' },
+        ],
+        voice: { route: '自动分流 → opencode（实时信息）', tts: 'MiMo · 已播报 1 句', interrupt: '按 Esc 可打断' },
+      };
+    }
+    if (/记事本|屏幕|点击|按钮|输入框|浏览器|窗口|打开.*(软件|应用|页面)|拖拽|滚动/.test(text)) {
+      return {
+        agent: 'dsh-skydive', meta: 'dsh-skydive · 9s · 3 步',
+        blocks: [
+          { t: 'cap', v: '自动分流 · 界面操作，交给电脑操控（dsh-skydive）', tag: '电脑操控' },
+          { t: 'tools', title: '执行了 3 步界面操作', dur: '9s', open: true, items: [
+            { cmd: 'capture + UIA 观察屏幕', out: '2560×1440 · 识别 41 个控件 · 106ms', ok: true, time: '0.3s' },
+            { cmd: '定位目标控件并注入键鼠', out: '已完成动作', ok: true, time: '5.2s' },
+            { cmd: '完工自审', out: '界面状态匹配目标', ok: true, time: '3.5s' },
+          ] },
+          { t: 'text', v: '已经按你说的在界面上操作完了，当前窗口保持打开。' },
+        ],
+        steps: [
+          { name: '观察屏幕', sub: 'capture · UIA', ok: true, time: '0.3s' },
+          { name: '执行界面动作', sub: 'click · type', ok: true, time: '5.2s' },
+          { name: '完工自审', sub: 'verify', ok: true, time: '3.5s' },
+        ],
+        voice: { route: '自动分流 → 电脑操控', tts: 'MiMo · 已播报 1 句', interrupt: '移动鼠标或按 Esc 可停止' },
+      };
+    }
+    if (/整理|桌面|文件|文件夹|代码|改|修复|实现|重构|保存/.test(text)) {
+      return {
+        agent: 'opencode', meta: 'opencode · ses_new02 · 0.6s',
+        blocks: [
+          { t: 'cap', v: '自动分流 · 需要操作文件，交给 opencode 执行', tag: 'opencode' },
+          { t: 'tools', title: '运行了 2 条命令', dur: '0.6s', open: true, items: [
+            { cmd: 'ls -la ~/Desktop', out: '12 个文件', ok: true, time: '0.4s' },
+            { cmd: '按类型整理并归档', out: '完成', ok: true, time: '0.2s' },
+          ] },
+          { t: 'text', v: '已经办好了，过程和结果都记在右侧的「过程」里；有代码改动时会出现在「变更」里。' },
+        ],
+        steps: [
+          { name: '检查目标', sub: 'ls · 读取目录', ok: true, time: '0.4s' },
+          { name: '执行操作', sub: 'opencode', ok: true, time: '0.2s' },
+        ],
+        voice: { route: '自动分流 → opencode', tts: 'MiMo · 已播报 1 句', interrupt: '按 Esc 可打断' },
+      };
+    }
+    return {
+      agent: 'DeepSeek', noTools: true, meta: 'DeepSeek · 直接回答 · 0.5s',
+      blocks: [{ t: 'text', v: '这个可以直接回答，不用叫 Agent。需要查实时信息、改文件或操作电脑时，我会自动交给 opencode 或电脑操控。' }],
+      steps: [],
+      voice: { route: '自动分流 → DeepSeek（直接回答）', tts: 'MiMo · 已播报 1 句', interrupt: '按 Esc 可打断' },
+    };
+  }
+
+  function doSend() {
+    const text = cInput.value.trim();
+    if (!text || state.busy) return;
+    sendText(text);
+  }
+  function sendText(text) {
+    if (state.busy) return;
+    state.busy = true;
+    if (!state.threadId) draftThread(text);
+    const tid = state.threadId;
+    const t = THREADS[tid];
+    t.blocks.push({ t: 'user', v: text });
+    // remove trailing meta placeholder by re-rendering blocks only: store meta separately
+    const prevMeta = t.meta; t.meta = '';
+    renderThread(t);
+    $('#tInner').insertAdjacentHTML('beforeend', `<div class="thinking" id="thinking"><span class="spin"></span>正在思考…</div>`);
+    $('#tScroll').scrollTop = $('#tScroll').scrollHeight;
+    syncSend();
+
+    const reply = scriptedReply(text);
+    setTimeout(() => {
+      const think = $('#thinking');
+      if (think) think.remove();
+      t.agent = reply.agent;
+      t.blocks = t.blocks.concat(reply.blocks);
+      t.meta = reply.meta;
+      t.steps = reply.steps;
+      t.voice = reply.voice;
+      t.noTools = !!reply.noTools;
+      t.status = 'done';
+      t.time = '刚刚';
+      if (state.threadId === tid && state.view === 'thread') renderThread(t);
+      renderSidebar();
+      if (state.view === 'thread' && state.threadId === tid) { setInspector('thread', tid); $('#tScroll').scrollTop = $('#tScroll').scrollHeight; }
+      state.busy = false;
+      syncSend();
+    }, 900);
+  }
+
+  /* ── 右侧面板 ── */
+  function setInspector(kind, ctx) {
+    state.inspKind = kind;
+    state.inspCtx = ctx;
+    if (kind === 'thread') state.inspTab = state.inspTab || 'process';
+    else if (kind === 'home') state.inspTab = 'env';
+    else if (kind === 'workbench') state.inspTab = 'changes';
+    renderInspectorTabs();
+    renderInspectorBody();
+  }
+  function tabsFor() {
+    if (state.inspKind === 'thread') return [['process', '过程'], ['changes', '变更'], ['voice', '语音']];
+    if (state.inspKind === 'home') return [['env', '环境'], ['recent', '最近']];
+    if (state.inspKind === 'workbench') return [['changes', '变更'], ['steps', '过程']];
+    return [];
+  }
+  function renderInspectorTabs() {
+    const tabs = tabsFor();
+    const cur = state.inspTab;
+    if (tabs.length && !tabs.some((t) => t[0] === cur)) state.inspTab = tabs[0][0];
+    $('#inspTabs').innerHTML = tabs.map(([id, label]) =>
+      `<button class="insp-tab ${state.inspTab === id ? 'on' : ''}" data-itab="${id}">${label}</button>`).join('');
+  }
+  $('#inspTabs').addEventListener('click', (e) => {
+    const b = e.target.closest('.insp-tab');
+    if (!b) return;
+    state.inspTab = b.dataset.itab;
+    renderInspectorTabs();
+    renderInspectorBody();
+  });
+
+  function diffHtml(files) {
+    if (!files || !files.length) return '';
+    return files.map((f) => `
+      <div class="diff-card">
+        <div class="diff-head">${icon('file')}<span class="df-name">${esc(f.name)}</span>
+          <span class="df-stat"><span class="plus">+${f.plus}</span><span class="minus">−${f.minus}</span></span>
+        </div>
+        <div class="diff-body">${f.lines.map((l) => `<div class="dline ${l.t}">${esc(l.v)}</div>`).join('')}</div>
+      </div>`).join('');
+  }
+  function emptyHtml(ic, title, sub) {
+    return `<div class="empty">${icon(ic)}<div class="e-t">${esc(title)}</div><div class="e-s">${esc(sub)}</div></div>`;
+  }
+  function timelineHtml(steps) {
+    if (!steps || !steps.length) return '';
+    return `<div class="tl">` + steps.map((s) => `
+      <div class="tl-item ${s.ok ? 'ok' : s.fail ? 'fail' : s.run ? 'run' : ''}">
+        <span class="tl-dot"></span>
+        <div class="tl-t">${esc(s.name)}${s.time ? `<span class="tl-time">${esc(s.time)}</span>` : ''}</div>
+        ${s.sub ? `<div class="tl-s">${esc(s.sub)}</div>` : ''}
+      </div>`).join('') + `</div>`;
+  }
+
+  function renderInspectorBody() {
+    const body = $('#inspBody');
+    const kind = state.inspKind;
+    if (kind === 'home') {
+      if (state.inspTab === 'env') {
+        body.innerHTML = `
+          <div class="insp-sec">运行环境</div>
+          <div class="kv"><div class="kv-main"><div class="kv-t">opencode</div><div class="kv-s">127.0.0.1:28894 · 对话与工作台</div></div><span class="pill ok"><span class="dot ok"></span>在线</span></div>
+          <div class="kv"><div class="kv-main"><div class="kv-t">电脑操控</div><div class="kv-s">dsh-skydive · Node v22.23.4</div></div><span class="pill ok">就绪</span></div>
+          <div class="kv"><div class="kv-main"><div class="kv-t">模型服务</div><div class="kv-s">DeepSeek · 火山 ASR · MiMo TTS</div></div><span class="pill ok">3 / 3</span></div>
+          <div class="kv"><div class="kv-main"><div class="kv-t">语音热键</div><div class="kv-s">活动时 Esc 立即停止</div></div><span class="kbd">Ctrl+Alt+Space</span></div>
+          <div class="insp-sec">交互说明</div>
+          <div class="empty" style="padding:14px 6px 6px">
+            ${icon('info')}
+            <div class="e-s">左侧「语音聆听」或输入框的麦克风可演示 HUD：聆听 → 理解 → 执行 → 播报，按 Esc 中止。</div>
+          </div>`;
+      } else {
+        body.innerHTML = `<div class="insp-sec">最近执行</div>` + ['desktop', 'esc', 'notepad'].map((id) => {
+          const t = THREADS[id];
+          return `<button class="recent-item" data-open="${id}">${icon('check-c')}<span class="ri-t">${esc(t.title)}</span><span class="ri-time">${esc(t.time)}</span></button>`;
+        }).join('') + `<div class="insp-sec">提示</div>
+          <div class="empty" style="padding:12px 6px 4px"><div class="e-s" style="text-align:left">点开任意对话，右侧会跟随显示「过程 / 变更 / 语音」；只有工具的回复才出现时间线。</div></div>`;
+      }
+    } else if (kind === 'thread') {
+      const t = THREADS[state.inspCtx];
+      if (!t) { body.innerHTML = ''; return; }
+      if (state.inspTab === 'process') {
+        body.innerHTML = t.steps && t.steps.length
+          ? `<div class="insp-sec">执行过程</div>${timelineHtml(t.steps)}<div class="insp-sec">说明</div><div class="kv"><div class="kv-main"><div class="kv-s" style="margin-top:0">由 ${esc(t.agent)} 执行；每一步对应对话里的工具时间线。</div></div></div>`
+          : emptyHtml('info', '这一轮没有调用工具', '由 DeepSeek 直接回答。需要它动手时，可以点回复旁的「交给 Agent 重做」。');
+      } else if (state.inspTab === 'changes') {
+        body.innerHTML = t.diff && t.diff.length
+          ? `<div class="insp-sec">本轮变更 · ${t.diff.length} 个文件</div>${diffHtml(t.diff)}<div class="empty" style="padding:6px"><div class="e-s">审阅后可生成提交说明并本地提交。</div></div>`
+          : emptyHtml('file', '本轮没有代码变更', '文件整理、联网查询与界面操作不会产生 Diff；代码任务会在这里显示逐行变更。');
+      } else {
+        const v = t.voice || {};
+        const userText = (t.blocks.find((b) => b.t === 'user') || {}).v || '';
+        body.innerHTML = `
+          <div class="insp-sec">识别与路由</div>
+          <div class="kv"><div class="kv-main"><div class="kv-t">输入文本</div><div class="kv-s">${esc(userText)}</div></div></div>
+          <div class="kv"><div class="kv-main"><div class="kv-t">路由</div><div class="kv-s">${esc(v.route || '')}</div></div><span class="pill accent">自动分流</span></div>
+          <div class="insp-sec">播报</div>
+          <div class="kv"><div class="kv-main"><div class="kv-t">语音合成</div><div class="kv-s">${esc(v.tts || '')}</div></div><span class="pill ok">已开启</span></div>
+          <div class="kv"><div class="kv-main"><div class="kv-t">打断方式</div><div class="kv-s">${esc(v.interrupt || '')}</div></div><span class="kbd">Esc</span></div>`;
+      }
+    } else if (kind === 'workbench') {
+      const task = TASKS.find((x) => x.id === state.inspCtx) || TASKS[0];
+      if (state.inspTab === 'steps') {
+        body.innerHTML = `<div class="insp-sec">${esc(task.title)}</div>${task.steps ? timelineHtml(task.steps) : emptyHtml('info', '暂无步骤', '')}
+          ${task.error ? `<div class="msg-error">${icon('x-c')}${esc(task.error)}</div>` : ''}`;
+      } else {
+        body.innerHTML = task.hasDiff
+          ? `<div class="insp-sec">变更 · ${task.diff.length} 个文件</div>${diffHtml(task.diff)}`
+          : emptyHtml('file', '这个任务没有代码变更', task.error || '任务未产生可审阅的修改。');
+      }
+    }
+  }
+  $('#inspBody').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-open]');
+    if (b) openThread(b.dataset.open);
+  });
+
+  function toggleInsp(force) {
+    state.inspOpen = force === undefined ? !state.inspOpen : force;
+    if (state.view === 'settings') return;
+    $('#inspector').classList.toggle('hidden', !state.inspOpen);
+    $('#inspBtn').classList.toggle('on', state.inspOpen);
+  }
+  $('#inspBtn').addEventListener('click', () => toggleInsp());
+  $('#inspClose').addEventListener('click', () => toggleInsp(false));
+
+  /* ── 工作台 ── */
+  const statusIcon = {
+    running: '<span class="st run"><span class="spin" style="width:15px;height:15px"></span></span>',
+    done: '<span class="st done">' + icon('check-c') + '</span>',
+    failed: '<span class="st fail">' + icon('x-c') + '</span>',
+  };
+  const statusLabel = { running: '运行中', done: '已完成', failed: '失败' };
+  function renderWorkbench() {
+    let html = '';
+    ['运行中', '已完成', '失败'].forEach((g) => {
+      const list = TASKS.filter((t) => t.group === g);
+      if (!list.length) return;
+      html += `<div class="wb-group">${g} ${list.length}</div><div class="wb-list">`;
+      list.forEach((t) => {
+        html += `<button class="task-row ${state.taskId === t.id ? 'on' : ''}" data-task="${t.id}">
+          ${statusIcon[t.status]}
+          <span class="tr-main">
+            <span class="tr-t">${esc(t.title)}</span>
+            <span class="tr-s">${icon('folder')}${esc(t.project)}${icon('branch')}${esc(t.branch)}<span class="sep">·</span>${esc(t.agent)}</span>
+          </span>
+          <span class="tr-time">${esc(t.time)}</span>
+        </button>`;
+      });
+      html += '</div>';
+    });
+    $('#wbList').innerHTML = html;
+    const task = TASKS.find((x) => x.id === state.taskId) || TASKS[0];
+    $('#wbDetail').innerHTML = `
+      <h2>${esc(task.title)}</h2>
+      <div class="td-desc">${esc(task.desc)}</div>
+      <div class="td-chips">
+        <span class="pill">${esc(task.project)}</span>
+        <span class="pill">${esc(statusLabel[task.status] || task.status)}</span>
+        <span class="pill">${esc(task.agent)}</span>
+        <span class="pill">${esc(task.branch)}</span>
+        <span class="pill">${task.hasDiff ? '有代码变更' : '无代码变更'}</span>
+      </div>
+      <div class="td-actions">
+        <button class="btn-ghost" data-wb="diff">${icon('file')}查看变更</button>
+        <button class="btn-ghost" data-wb="msg">${icon('copy')}生成提交说明</button>
+        <button class="btn-ghost" data-wb="commit">${icon('check')}本地提交</button>
+      </div>`;
+  }
+  $('#wbList').addEventListener('click', (e) => {
+    const row = e.target.closest('.task-row');
+    if (!row) return;
+    state.taskId = row.dataset.task;
+    renderWorkbench();
+    setInspector('workbench', state.taskId);
+  });
+  $('#wbDetail').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-wb]');
+    if (!b) return;
+    const task = TASKS.find((x) => x.id === state.taskId) || TASKS[0];
+    if (b.dataset.wb === 'diff') {
+      toggleInsp(true);
+      state.inspTab = 'changes'; renderInspectorTabs(); renderInspectorBody();
+      toast(task.hasDiff ? '已在右侧打开变更' : '这个任务没有代码变更');
+    } else if (b.dataset.wb === 'msg') toast('已生成提交说明（演示）');
+    else toast('已本地提交（演示）');
+  });
+  $('#newTaskBtn').addEventListener('click', () => toast('新建任务（演示）：会在独立 worktree 中运行'));
+
+  /* ── 设置 ── */
+  $$('.set-tab').forEach((b) => b.addEventListener('click', () => {
+    state.setSec = b.dataset.set;
+    $$('.set-tab').forEach((x) => x.classList.toggle('on', x === b));
+    $$('.set-sec').forEach((s) => s.classList.toggle('on', s.dataset.sec === state.setSec));
+  }));
+  $$('.tgl').forEach((t) => t.addEventListener('click', () => {
+    const on = !t.classList.contains('on');
+    t.classList.toggle('on', on);
+    t.setAttribute('aria-checked', String(on));
+    toast(on ? '已开启，立即生效' : '已关闭，立即生效');
+  }));
+  $$('#themeSeg button').forEach((b) => b.addEventListener('click', () => setTheme(b.dataset.themeSet)));
+
+  /* ── 语音 HUD ── */
+  function clearVoiceTimers() {
+    state.voiceTimers.forEach((tm) => clearTimeout(tm));
+    state.voiceTimers = [];
+  }
+  function hudStage(stage, title, sub) {
+    state.voiceStage = stage;
+    $('#hudTitle').textContent = title;
+    $('#hudSub').textContent = sub;
+    $('#hud').classList.toggle('paused', stage === 'thinking' || stage === 'acting');
+    $('#hud .mic-orb').style.background = stage === 'listening' ? 'var(--send-bg)' : 'var(--bg-subtle)';
+    $('#hud .mic-orb').style.color = stage === 'listening' ? 'var(--send-fg)' : 'var(--text)';
+  }
+  function startVoice() {
+    clearVoiceTimers();
+    const hud = $('#hud');
+    hud.classList.add('on');
+    hudStage('listening', '正在聆听…', '说一句话，说完自动停止');
+    state.voiceTimers.push(setTimeout(() => hudStage('thinking', '正在理解…', '识别结果：帮我整理一下桌面'), 1500));
+    state.voiceTimers.push(setTimeout(() => hudStage('acting', '交给 opencode 执行中…', 'ls -la ~/Desktop'), 2400));
+    state.voiceTimers.push(setTimeout(() => hudStage('speaking', '正在播报…', '已整理完毕，桌面文件已按类型归档。'), 3600));
+    state.voiceTimers.push(setTimeout(() => finishVoice(false), 5000));
+  }
+  function finishVoice(aborted) {
+    clearVoiceTimers();
+    $('#hud').classList.remove('on');
+    state.voiceStage = '';
+    if (aborted) { toast('已停止聆听'); return; }
+    if (state.view !== 'thread') newChat();
+    sendText('帮我整理一下桌面，把图片和文档分开放');
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && state.voiceStage) { e.preventDefault(); finishVoice(true); }
+  });
+
+  /* ── 顶栏与快捷动作 ── */
+  $('#moreBtn').addEventListener('click', () => toast('更多操作（演示）'));
+  $('#themeBtn').addEventListener('click', () => setTheme(state.theme === 'light' ? 'dark' : 'light'));
+  $$('.sb-item').forEach((b) => b.addEventListener('click', () => {
+    if (b.dataset.act === 'new') newChat();
+    else if (b.dataset.act === 'voice') startVoice();
+    else if (b.dataset.page) setPage(b.dataset.page);
+  }));
+  $('#suggests').addEventListener('click', (e) => {
+    const s = e.target.closest('.sugg');
+    if (!s) return;
+    cInput.value = s.dataset.say;
+    syncSend();
+    doSend();
+  });
+
+  /* ── 启动 ── */
+  THREADS.hello.recent = true;
+  renderSidebar();
+  setInspector('home', null);
+  syncSend();
+  // 首屏为 Codex 式欢迎页；点左侧任意会话可查看对话流、工具时间线与右侧面板。
+  // 支持 hash 直达（便于分享/截图）：#view=thread&id=desktop&theme=dark&insp=0 / #view=workbench / #view=settings&set=appearance
+  const hp = new URLSearchParams(location.hash.replace(/^#/, ''));
+  if (hp.get('theme') === 'dark') setTheme('dark');
+  if (hp.get('insp') === '0') toggleInsp(false);
+  const rv = hp.get('view');
+  if (rv === 'thread' && hp.get('id') && THREADS[hp.get('id')]) {
+    newChat();
+    openThread(hp.get('id'));
+  } else if (rv === 'workbench') {
+    setPage('workbench');
+  } else if (rv === 'settings') {
+    setPage('settings');
+    const ss = hp.get('set');
+    if (ss) { const b = $$('.set-tab').find((x) => x.dataset.set === ss); if (b) b.click(); }
+  } else {
+    newChat();
+  }
+})();
+</script>
+</body>
+</html>

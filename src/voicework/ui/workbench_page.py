@@ -1,6 +1,6 @@
 """工作台页：项目工作区 / 任务列表 / 事件流 + 权限确认 / Diff 审查与 Workers 看板。
 
-方向 F「几何声场」视觉：米纸底、方角、墨线、朱红主按钮、衬线标题、无 emoji。
+Codex 风格视觉：中性表面、圆角卡片、细描边、浅/深主题（颜色实时读取 theme 当前色板）。
 """
 from __future__ import annotations
 
@@ -33,47 +33,65 @@ from ..workbench import models as M
 from . import dialogs
 from . import theme as T
 from .diff_view import DiffView
+from .f_widgets import IconButton
 from .title_bar import FramelessDialog
 
 _STATUS_TEXT = {
     M.QUEUED: "排队中", M.PREPARING: "准备中", M.RUNNING: "运行中",
     M.NEEDS_INPUT: "等待确认", M.DONE: "已完成", M.FAILED: "失败", M.CANCELLED: "已取消",
 }
-_STATUS_COLOR = {
-    M.QUEUED: T.MUTED, M.PREPARING: T.BLUE_DEEP, M.RUNNING: T.RED_DEEP,
-    M.NEEDS_INPUT: T.YELLOW, M.DONE: T.BLUE_DEEP, M.FAILED: T.RED, M.CANCELLED: T.MUTED,
-}
+def _status_token(status: str) -> str:
+    if status == M.RUNNING:
+        return "ACCENT"
+    if status == M.DONE:
+        return "OK"
+    if status == M.FAILED:
+        return "ERR"
+    if status == M.NEEDS_INPUT:
+        return "WARN"
+    if status == M.PREPARING:
+        return "ACCENT"
+    return "TEXT_3"
 
 
 def _label(text: str, px: int = 13, weight: int = 400, family: str = T.SANS,
-           color: str = T.INK, wrap: bool = False) -> QLabel:
+           color: str = "TEXT", wrap: bool = False) -> QLabel:
     lb = QLabel(text)
     lb.setFont(T.qfont(px, weight, family))
-    lb.setStyleSheet(f"color: {color}; background: transparent;")
+    tok = T.token_of(color)
+    if tok:
+        T.style(lb, lambda w, tok=tok: f"color: {T.c(tok)}; background: transparent;")
+    else:
+        lb.setStyleSheet(f"color: {color}; background: transparent;")
     lb.setWordWrap(wrap)
     return lb
+
+
+def _btn_qss(mode: str = "ghost", small: bool = False) -> str:
+    pad = "0 10px" if small else "0 14px"
+    radius = "8px" if small else "999px"
+    if mode in ("primary", "red"):
+        return (
+            f"QPushButton {{ background: {T.PRIMARY}; color: {T.ON_PRIMARY}; border: none; padding: {pad}; "
+            f"border-radius: {radius}; font-family: {T.SANS_QSS}; font-size: 12.5px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: {T.PRIMARY_HOVER}; }}"
+            f"QPushButton:disabled {{ background: transparent; color: {T.TEXT_3}; border: 1px solid {T.LINE}; }}"
+        )
+    return (
+        f"QPushButton {{ background: transparent; color: {T.TEXT}; border: 1px solid {T.LINE_STRONG}; "
+        f"padding: {pad}; border-radius: {radius}; font-family: {T.SANS_QSS}; font-size: 12.5px; }}"
+        f"QPushButton:hover {{ background: {T.BG_HOVER}; }}"
+        f"QPushButton:checked {{ background: {T.BG_ACTIVE}; border-color: {T.LINE}; font-weight: 600; }}"
+        f"QPushButton:disabled {{ color: {T.TEXT_3}; border: 1px solid {T.LINE}; }}"
+    )
 
 
 def _btn(text: str, mode: str = "ghost", small: bool = False) -> QPushButton:
     b = QPushButton(text)
     b.setCursor(Qt.PointingHandCursor)
+    b.setFocusPolicy(Qt.NoFocus)
     b.setFixedHeight(28 if small else 32)
-    pad = "0 10px" if small else "0 14px"
-    if mode == "primary":
-        css = (f"QPushButton {{ background: {T.INK}; color: {T.PAPER}; border: none; padding: {pad}; "
-               f"font-family: '{T.SANS}'; font-size: 13px; font-weight: 600; }}"
-               f"QPushButton:hover {{ background: {T.RED_DEEP}; }}"
-               f"QPushButton:disabled {{ background: transparent; color: {T.MUTED}; border: 1px solid {T.LINE}; }}")
-    elif mode == "red":
-        css = (f"QPushButton {{ background: {T.RED_DEEP}; color: {T.PAPER}; border: none; padding: {pad}; "
-               f"font-family: '{T.SANS}'; font-size: 13px; font-weight: 600; }}"
-               f"QPushButton:hover {{ background: {T.RED_HOVER}; }}")
-    else:
-        css = (f"QPushButton {{ background: transparent; color: {T.INK}; border: 1px solid {T.INK}; "
-               f"padding: {pad}; font-family: '{T.SANS}'; font-size: 13px; }}"
-               f"QPushButton:hover {{ background: {T.PAPER_2}; }}"
-               f"QPushButton:disabled {{ color: {T.MUTED}; border: 1px solid {T.LINE}; }}")
-    b.setStyleSheet(css)
+    T.style(b, lambda w, mode=mode, small=small: _btn_qss(mode, small))
     return b
 
 
@@ -83,28 +101,19 @@ def _scroll(inner: QWidget, widget_resizable: bool = True) -> QScrollArea:
     sa.setWidgetResizable(widget_resizable)
     sa.setFrameShape(QFrame.NoFrame)
     sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-    sa.setStyleSheet(
-        f"QScrollArea#WbScroll {{ background: {T.PAPER}; border: none; }}"
-        f"QScrollBar:vertical {{ width: 8px; background: transparent; border: none; }}"
-        f"QScrollBar::handle:vertical {{ background: {T.LINE}; min-height: 20px; border-radius: 0; }}"
-        f"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}"
-        f"QScrollBar:horizontal {{ height: 8px; background: transparent; border: none; }}"
-        f"QScrollBar::handle:horizontal {{ background: {T.LINE}; min-width: 20px; border-radius: 0; }}"
-    )
+    sa.setStyleSheet("QScrollArea#WbScroll { border: none; }")
+    T.bg(sa, "BG")
     sa.setWidget(inner)
     return sa
 
 
 def _group_title(text: str) -> QWidget:
     w = QWidget()
+    w.setStyleSheet("background: transparent;")
     v = QVBoxLayout(w)
     v.setContentsMargins(0, 0, 0, 0)
     v.setSpacing(0)
-    line = QFrame()
-    line.setFixedHeight(2)
-    line.setStyleSheet(f"background: {T.INK}; border: none;")
-    v.addWidget(line)
-    lb = _label(text, 13, 700, T.SERIF, T.RED_DEEP)
+    lb = _label(text, 12, 600, T.SANS, T.TEXT_3)
     lb.setContentsMargins(0, 8, 0, 4)
     v.addWidget(lb)
     return w
@@ -112,9 +121,15 @@ def _group_title(text: str) -> QWidget:
 
 def _style_combo(combo: QComboBox) -> None:
     combo.setFixedHeight(32)
-    combo.setStyleSheet(
-        f"QComboBox {{ background: {T.PAPER}; color: {T.INK}; border: 1px solid {T.INK}; padding: 0 8px; font-size: 12px; }}"
-        f"QComboBox QAbstractItemView {{ background: {T.PAPER}; color: {T.INK}; selection-background-color: {T.PAPER_2}; }}"
+    T.style(
+        combo,
+        lambda w: (
+            f"QComboBox {{ background: {T.BG_ELEV}; color: {T.TEXT}; border: 1px solid {T.LINE_STRONG}; "
+            f"border-radius: 8px; padding: 0 10px; font-family: {T.SANS_QSS}; font-size: 12.5px; }}"
+            f"QComboBox:hover {{ border-color: {T.TEXT_3}; }}"
+            f"QComboBox QAbstractItemView {{ background: {T.BG_ELEV}; color: {T.TEXT}; "
+            f"selection-background-color: {T.BG_ACTIVE}; border: 1px solid {T.LINE_STRONG}; outline: none; }}"
+        ),
     )
 
 
@@ -154,41 +169,54 @@ class _TaskRow(QFrame):
     def __init__(self, task, selected: bool = False, parent=None):
         super().__init__(parent)
         self.task_id = task.id
+        self._selected = bool(selected)
+        self._hover = False
         self.setCursor(Qt.PointingHandCursor)
         h = QHBoxLayout(self)
-        h.setContentsMargins(10, 7, 8, 7)
-        h.setSpacing(8)
+        h.setContentsMargins(10, 8, 8, 8)
+        h.setSpacing(9)
         dot = QLabel()
-        dot.setFixedSize(8, 8)
-        dot.setStyleSheet(f"background: {_STATUS_COLOR.get(task.status, T.MUTED)}; border: none;")
+        dot.setFixedSize(7, 7)
+        tok = _status_token(task.status)
+        T.style(dot, lambda w, tok=tok: f"background: {T.c(tok)}; border-radius: 3px; border: none;")
         h.addWidget(dot, 0, Qt.AlignTop)
         col = QVBoxLayout()
         col.setContentsMargins(0, 0, 0, 0)
-        col.setSpacing(2)
-        fm = QFontMetrics(T.qfont(13, 600, T.SANS))
-        title = fm.elidedText(task.title, Qt.ElideRight, 190)
-        tl = _label(title, 13, 600, T.SANS, T.INK)
+        col.setSpacing(1)
+        fm = QFontMetrics(T.qfont(13, 550, T.SANS))
+        title = fm.elidedText(task.title, Qt.ElideRight, 186)
+        tl = _label(title, 13, 550, T.SANS, T.TEXT)
         tl.setToolTip(task.title)
         col.addWidget(tl)
         tag = f"{task.agent_key} · {_STATUS_TEXT.get(task.status, task.status)}"
         if task.parent_id:
             tag = "子任务 · " + tag
-        col.addWidget(_label(tag, 11, 400, T.MONO, T.MUTED))
+        col.addWidget(_label(tag, 11, 400, T.SANS, T.TEXT_3))
         h.addLayout(col, 1)
-        self._selected = selected
-        self._apply_style()
+        T.bind(self, lambda w: w._apply_style())
 
     def _apply_style(self) -> None:
-        bg = T.PAPER_2 if self._selected else "transparent"
-        left = T.RED_DEEP if self._selected else "transparent"
-        self.setStyleSheet(
-            f"QFrame {{ background: {bg}; border: none; border-left: 2px solid {left}; "
-            f"border-bottom: 1px solid {T.LINE_2}; }}"
-        )
+        if self._selected:
+            bg = T.BG_ACTIVE
+        elif self._hover:
+            bg = T.BG_HOVER
+        else:
+            bg = "transparent"
+        self.setStyleSheet(f"QFrame {{ background: {bg}; border: none; border-radius: 9px; }}")
 
     def set_selected(self, selected: bool) -> None:
         self._selected = selected
         self._apply_style()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hover = True
+        self._apply_style()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover = False
+        self._apply_style()
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         self.clicked.emit(self.task_id)
@@ -213,8 +241,9 @@ class NewTaskDialog(FramelessDialog):
         self._title.setPlaceholderText("例如：修复登录接口 500")
         self._title.setFont(T.qfont(13, 400, T.SANS))
         self._title.setStyleSheet(
-            f"QLineEdit {{ background: transparent; border: none; border-bottom: 1px solid {T.INK}; "
-            f"padding: 0 2px; color: {T.INK}; }}"
+            f"QLineEdit {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE_STRONG}; border-radius: 9px; "
+            f"padding: 0 12px; color: {T.TEXT}; font-size: 13.5px; }}"
+            f"QLineEdit:focus {{ border-color: {T.TEXT_3}; }}"
         )
         root.addWidget(self._title)
         root.addSpacing(4)
@@ -224,7 +253,9 @@ class NewTaskDialog(FramelessDialog):
         self._prompt.setPlaceholderText("描述任务目标、约束与验收标准…")
         self._prompt.setFont(T.qfont(13, 400, T.SANS))
         self._prompt.setStyleSheet(
-            f"QPlainTextEdit {{ background: {T.PAPER}; border: 1px solid {T.INK}; padding: 6px; color: {T.INK}; }}"
+            f"QPlainTextEdit {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE_STRONG}; border-radius: 10px; "
+            f"padding: 8px 10px; color: {T.TEXT}; font-size: 13px; selection-background-color: {T.ACCENT}; }}"
+            f"QPlainTextEdit:focus {{ border-color: {T.TEXT_3}; }}"
         )
         root.addWidget(self._prompt)
         row = QHBoxLayout()
@@ -233,10 +264,7 @@ class NewTaskDialog(FramelessDialog):
         row.addWidget(_label("Agent", 12, 400, T.MONO, T.MUTED))
         self._agent = QComboBox()
         self._agent.setFixedHeight(32)
-        self._agent.setStyleSheet(
-            f"QComboBox {{ background: {T.PAPER}; color: {T.INK}; border: 1px solid {T.INK}; padding: 0 8px; }}"
-            f"QComboBox QAbstractItemView {{ background: {T.PAPER}; color: {T.INK}; selection-background-color: {T.PAPER_2}; }}"
-        )
+        _style_combo(self._agent)
         agents = agents or [("opencode", "opencode")]
         for key, name in agents:
             self._agent.addItem(f"{name}  ({key})", key)
@@ -269,7 +297,7 @@ class NewTaskDialog(FramelessDialog):
         self._model_combo.currentTextChanged.connect(self._on_model_text_changed)
         self._wt = QCheckBox("创建独立 git worktree（隔离运行）")
         self._wt.setFont(T.qfont(12, 400, T.SANS))
-        self._wt.setStyleSheet(f"QCheckBox {{ color: {T.INK}; background: transparent; }}")
+        self._wt.setStyleSheet(f"QCheckBox {{ color: {T.TEXT}; background: transparent; font-size: 13px; }}")
         if git_ok:
             self._wt.setChecked(True)
         else:
@@ -286,7 +314,7 @@ class NewTaskDialog(FramelessDialog):
         cancel = _btn("取消", "ghost")
         cancel.clicked.connect(self.reject)
         btn_row.addWidget(cancel)
-        ok = _btn("创建任务", "red")
+        ok = _btn("创建任务", "primary")
         ok.clicked.connect(self._on_ok)
         btn_row.addWidget(ok)
         root.addLayout(btn_row)
@@ -367,15 +395,19 @@ class NewTaskDialog(FramelessDialog):
 class WorkbenchPage(QWidget):
     taskSelected = Signal(str)
     opencodeSynced = Signal(str, int)
+    listenRequested = Signal()
+    stopRequested = Signal()
 
     def __init__(self, store=None, orchestrator=None, parent=None):
         super().__init__(parent)
         self.setObjectName("WorkbenchPage")
+        T.bg(self, "BG")
         self.setAutoFillBackground(True)
         self._store = store
         self._orch = orchestrator
         self._current_ws_id = ""
         self._current_task_id = ""
+        self._listening = False
         self._rows: dict[str, _TaskRow] = {}
         self._pending_perm_id = ""
         self._pending_perm_msg = ""
@@ -392,8 +424,8 @@ class WorkbenchPage(QWidget):
     # ── UI 构建 ──────────────────────────────────────────────────
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(36, 20, 36, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(24, 20, 24, 12)
+        root.setSpacing(10)
 
         # 顶部
         head = QHBoxLayout()
@@ -401,20 +433,17 @@ class WorkbenchPage(QWidget):
         left = QVBoxLayout()
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(4)
-        left.addWidget(_label("工作台", 30, 900, T.SERIF_BLACK, T.INK))
-        left.addWidget(_label("多 Agent 编排：项目工作区 · 独立 worktree · 并行任务 · Diff 审查与提交", 12, 400, T.SANS, T.MUTED))
+        left.addWidget(_label("工作台", 24, 620, T.SANS, T.TEXT))
+        left.addWidget(_label("把任务交给多个 Agent 并行执行，每个任务一个隔离的 git worktree。", 13, 400, T.SANS, T.TEXT_2))
         head.addLayout(left)
         head.addStretch(1)
-        head.addWidget(_label("默认 Agent", 11, 400, T.MONO, T.MUTED), 0, Qt.AlignVCenter)
+        head.addWidget(_label("默认 Agent", 12, 400, T.SANS, T.TEXT_3), 0, Qt.AlignVCenter)
         self._combo_agent = QComboBox()
         self._combo_agent.setFixedHeight(32)
-        self._combo_agent.setMinimumWidth(170)
-        self._combo_agent.setStyleSheet(
-            f"QComboBox {{ background: {T.PAPER}; color: {T.INK}; border: 1px solid {T.INK}; padding: 0 8px; font-size: 13px; }}"
-            f"QComboBox QAbstractItemView {{ background: {T.PAPER}; color: {T.INK}; selection-background-color: {T.PAPER_2}; }}"
-        )
+        self._combo_agent.setMinimumWidth(150)
+        _style_combo(self._combo_agent)
         head.addWidget(self._combo_agent, 0, Qt.AlignVCenter)
-        self._status_lbl = _label("活动 0", 11, 400, T.MONO, T.MUTED)
+        self._status_lbl = _label("活动 0", 11.5, 400, T.MONO, T.TEXT_3)
         head.addWidget(self._status_lbl, 0, Qt.AlignVCenter)
         self._btn_new = _btn("+ 新建任务", "primary")
         self._btn_new.clicked.connect(self._on_new_task)
@@ -422,7 +451,7 @@ class WorkbenchPage(QWidget):
         root.addLayout(head)
 
         body = QHBoxLayout()
-        body.setSpacing(18)
+        body.setSpacing(14)
         root.addLayout(body, 1)
 
         # 左栏
@@ -433,10 +462,7 @@ class WorkbenchPage(QWidget):
         ws_row.setSpacing(6)
         self._combo_ws = QComboBox()
         self._combo_ws.setFixedHeight(32)
-        self._combo_ws.setStyleSheet(
-            f"QComboBox {{ background: {T.PAPER}; color: {T.INK}; border: 1px solid {T.INK}; padding: 0 8px; font-size: 12px; }}"
-            f"QComboBox QAbstractItemView {{ background: {T.PAPER}; color: {T.INK}; selection-background-color: {T.PAPER_2}; }}"
-        )
+        _style_combo(self._combo_ws)
         self._combo_ws.currentIndexChanged.connect(self._on_workspace_changed)
         ws_row.addWidget(self._combo_ws, 1)
         add_ws = _btn("添加项目", "ghost", small=True)
@@ -445,7 +471,7 @@ class WorkbenchPage(QWidget):
         left_col.addLayout(ws_row)
         ws_model_row = QHBoxLayout()
         ws_model_row.setSpacing(6)
-        ws_model_row.addWidget(_label("默认模型", 11, 400, T.MONO, T.MUTED))
+        ws_model_row.addWidget(_label("默认模型", 12, 400, T.SANS, T.TEXT_3))
         self._combo_ws_model = QComboBox()
         _style_combo(self._combo_ws_model)
         self._combo_ws_model.setEditable(True)
@@ -475,6 +501,7 @@ class WorkbenchPage(QWidget):
         actions.addStretch(1)
         left_col.addLayout(actions)
         self._task_host = QWidget()
+        self._task_host.setStyleSheet("background: transparent;")
         self._task_box = QVBoxLayout(self._task_host)
         self._task_box.setContentsMargins(0, 4, 0, 4)
         self._task_box.setSpacing(0)
@@ -488,11 +515,13 @@ class WorkbenchPage(QWidget):
         # 中栏
         center_col = QVBoxLayout()
         center_col.setSpacing(6)
-        self._task_title = _label("选择一个任务", 15, 600, T.SANS, T.INK, wrap=True)
-        center_col.addWidget(self._task_title)
+        # 详情页顶部不显示任务标题（标题已由左侧任务列表承担，避免与首条提示词重复）
+        self._task_title = _label("", 15, 600, T.SANS, T.INK, wrap=True)
+        self._task_title.hide()
         self._task_meta = _label("", 11, 400, T.MONO, T.MUTED, wrap=True)
         center_col.addWidget(self._task_meta)
         self._feed_host = QWidget()
+        self._feed_host.setStyleSheet("background: transparent;")
         self._feed_box = QVBoxLayout(self._feed_host)
         self._feed_box.setContentsMargins(4, 6, 10, 6)
         self._feed_box.setSpacing(6)
@@ -503,8 +532,9 @@ class WorkbenchPage(QWidget):
         # 权限确认条
         self._perm_bar = QFrame()
         self._perm_bar.setObjectName("PermBar")
-        self._perm_bar.setStyleSheet(
-            f"QFrame#PermBar {{ background: {T.PAPER_2}; border: none; border-left: 3px solid {T.RED_DEEP}; }}"
+        T.style(
+            self._perm_bar,
+            lambda w: f"QFrame#PermBar {{ background: {T.BG_SUBTLE}; border: 1px solid {T.LINE}; border-radius: 10px; }}",
         )
         pv = QVBoxLayout(self._perm_bar)
         pv.setContentsMargins(12, 8, 12, 8)
@@ -529,17 +559,25 @@ class WorkbenchPage(QWidget):
         # 输入栏
         in_row = QHBoxLayout()
         in_row.setSpacing(8)
+        # 左侧麦克风：提示并触发语音输入（与对话页输入卡片一致）
+        self._mic = IconButton("mic", size=36, icon_size=18, tip="语音输入（Ctrl+Alt+Space）")
+        self._mic.clicked.connect(self._on_mic_clicked)
+        in_row.addWidget(self._mic, 0, Qt.AlignVCenter)
         self._input = QLineEdit()
         self._input.setFixedHeight(36)
         self._input.setPlaceholderText("给当前任务追加指示，或直接输入以新建任务…")
         self._input.setFont(T.qfont(13, 400, T.SANS))
-        self._input.setStyleSheet(
-            f"QLineEdit {{ background: transparent; border: none; border-bottom: 1px solid {T.INK}; "
-            f"padding: 0 2px; color: {T.INK}; }}"
+        T.style(
+            self._input,
+            lambda w: (
+                f"QLineEdit {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE_STRONG}; border-radius: 18px; "
+                f"padding: 0 14px; color: {T.TEXT}; }}"
+                f"QLineEdit:focus {{ border-color: {T.TEXT_3}; }}"
+            ),
         )
         self._input.returnPressed.connect(self._on_send)
         in_row.addWidget(self._input, 1)
-        send_btn = _btn("发送", "red")
+        send_btn = _btn("发送", "primary")
         send_btn.clicked.connect(self._on_send)
         in_row.addWidget(send_btn)
         stop_btn = _btn("停止", "ghost")
@@ -561,6 +599,8 @@ class WorkbenchPage(QWidget):
         self._tab_diff.setChecked(True)
         self._tab_workers = _btn("Workers", "ghost", small=True)
         self._tab_workers.setCheckable(True)
+        for _b in (self._tab_diff, self._tab_workers):
+            T.style(_b, lambda w: _btn_qss("primary" if w.isChecked() else "ghost", True))
         self._tab_diff.clicked.connect(lambda: self._switch_right(0))
         self._tab_workers.clicked.connect(lambda: self._switch_right(1))
         tabs.addWidget(self._tab_diff)
@@ -602,6 +642,7 @@ class WorkbenchPage(QWidget):
         wv.setContentsMargins(0, 0, 0, 0)
         wv.setSpacing(0)
         self._workers_host = QWidget()
+        self._workers_host.setStyleSheet("background: transparent;")
         self._workers_box = QVBoxLayout(self._workers_host)
         self._workers_box.setContentsMargins(0, 4, 6, 4)
         self._workers_box.setSpacing(8)
@@ -610,7 +651,7 @@ class WorkbenchPage(QWidget):
         self._right.addWidget(workers_page)
         right_col.addWidget(self._right, 1)
         right_wrap = QWidget()
-        right_wrap.setFixedWidth(430)
+        right_wrap.setFixedWidth(372)
         right_wrap.setLayout(right_col)
         body.addWidget(right_wrap)
 
@@ -868,7 +909,6 @@ class WorkbenchPage(QWidget):
             self._render_task(task_id)
 
     def _render_empty(self, msg: str) -> None:
-        self._task_title.setText("选择一个任务")
         self._task_meta.setText("")
         self._perm_bar.hide()
         self._pending_perm_id = ""
@@ -928,13 +968,7 @@ class WorkbenchPage(QWidget):
             pass
 
     def _update_header(self, task) -> None:
-        title = task.title
-        if task.parent_id:
-            title = "[子任务] " + title
-        children = self._store.list_tasks(self._current_ws_id, parent_id=task.id) if self._store else []
-        if children:
-            title = f"{title}  （已拆分 {len(children)} 个子任务）"
-        self._task_title.setText(title)
+        # 任务标题仅用于左侧列表；详情页顶部只保留元信息行
         wt = self._store.get_worktree(task.worktree_id) if task.worktree_id else None
         loc = ""
         if wt is not None:
@@ -971,17 +1005,15 @@ class WorkbenchPage(QWidget):
             self._last_assistant_lbl = None
         if kind == "user_text":
             card = QFrame()
-            card.setStyleSheet(
-                f"QFrame {{ background: {T.PAPER_2}; border: none; border-left: 2px solid {T.BLUE_DEEP}; }}"
-            )
+            T.style(card, lambda w: f"QFrame {{ background: {T.BUBBLE}; border: none; border-radius: 12px; }}")
             v = QVBoxLayout(card)
-            v.setContentsMargins(10, 7, 10, 7)
+            v.setContentsMargins(12, 8, 12, 9)
             v.setSpacing(3)
             text = str(payload.get("text", ""))
             hdr = QHBoxLayout()
             hdr.setContentsMargins(0, 0, 0, 0)
             hdr.setSpacing(6)
-            hdr.addWidget(_label("你", 11, 700, T.MONO, T.BLUE_DEEP))
+            hdr.addWidget(_label("你", 11.5, 600, T.SANS, T.TEXT_3))
             if payload.get("source") == "opencode_sync":
                 hdr.addWidget(_label("同步自 opencode", 11, 400, T.MONO, T.MUTED))
             hdr.addStretch(1)
@@ -990,16 +1022,19 @@ class WorkbenchPage(QWidget):
                 rb.setCursor(Qt.PointingHandCursor)
                 rb.setFixedHeight(22)
                 rb.setToolTip("回撤此提示词及其之后的输出，并放回输入框")
-                rb.setStyleSheet(
-                    f"QPushButton {{ background: transparent; color: {T.MUTED}; border: 1px solid {T.LINE}; "
-                    f"padding: 0 8px; font-family: '{T.SANS}'; font-size: 11px; }}"
-                    f"QPushButton:hover {{ background: {T.PAPER}; color: {T.RED_DEEP}; border-color: {T.RED_DEEP}; }}"
+                T.style(
+                    rb,
+                    lambda w: (
+                        f"QPushButton {{ background: transparent; color: {T.TEXT_3}; border: none; "
+                        f"border-radius: 6px; padding: 0 7px; font-family: {T.SANS_QSS}; font-size: 11.5px; }}"
+                        f"QPushButton:hover {{ background: {T.BG_HOVER}; color: {T.TEXT}; }}"
+                    ),
                 )
                 eid = int(event_id)
                 rb.clicked.connect(lambda _=False, i=eid, t=text: self._on_retract_prompt(i, t))
                 hdr.addWidget(rb, 0, Qt.AlignVCenter)
             v.addLayout(hdr)
-            lb = _label(text, 13, 400, T.SANS, T.INK, wrap=True)
+            lb = _label(text, 13.5, 400, T.SANS, T.TEXT, wrap=True)
             lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
             v.addWidget(lb)
             self._feed_box.addWidget(card)
@@ -1010,30 +1045,28 @@ class WorkbenchPage(QWidget):
             if self._last_assistant_lbl is not None:
                 self._last_assistant_lbl.setText(self._last_assistant_lbl.text() + delta)
             else:
-                lb = _label(delta, 14, 400, T.SANS, T.INK, wrap=True)
+                lb = _label(delta, 14, 400, T.SANS, T.TEXT, wrap=True)
                 lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 self._feed_box.addWidget(lb)
                 self._last_assistant_lbl = lb
         elif kind == "tool_call":
-            self._feed_box.addWidget(_label(f"工具  {payload.get('text', '')}", 11, 400, T.MONO, T.BLUE_DEEP, wrap=True))
+            self._feed_box.addWidget(_label(f"工具  {payload.get('text', '')}", 11.5, 400, T.MONO, T.TEXT_3, wrap=True))
         elif kind == "tool_result":
             ok = bool(payload.get("ok"))
             txt = f"工具结果  {'成功' if ok else '失败'}  {payload.get('text', '')}".strip()
-            self._feed_box.addWidget(_label(txt, 11, 400, T.MONO, T.BLUE_DEEP if ok else T.RED_DEEP, wrap=True))
+            self._feed_box.addWidget(_label(txt, 11.5, 400, T.MONO, T.OK if ok else T.ERR, wrap=True))
         elif kind == "log":
             self._feed_box.addWidget(_label(str(payload.get("text", "")), 11, 400, T.MONO, T.MUTED, wrap=True))
         elif kind == "error":
-            self._feed_box.addWidget(_label("错误  " + str(payload.get("message", "")), 12, 600, T.SANS, T.RED_DEEP, wrap=True))
+            self._feed_box.addWidget(_label("错误  " + str(payload.get("message", "")), 12.5, 500, T.SANS, T.ERR, wrap=True))
         elif kind == "confirm":
             card = QFrame()
-            card.setStyleSheet(
-                f"QFrame {{ background: {T.PAPER_2}; border: none; border-left: 3px solid {T.RED_DEEP}; }}"
-            )
+            T.style(card, lambda w: f"QFrame {{ background: {T.BG_SUBTLE}; border: 1px solid {T.LINE}; border-radius: 10px; }}")
             v = QVBoxLayout(card)
-            v.setContentsMargins(10, 7, 10, 7)
+            v.setContentsMargins(12, 8, 12, 9)
             v.setSpacing(3)
-            v.addWidget(_label("权限请求", 11, 700, T.MONO, T.RED_DEEP))
-            v.addWidget(_label(str(payload.get("message", "")), 13, 400, T.SANS, T.INK, wrap=True))
+            v.addWidget(_label("权限请求", 11.5, 600, T.SANS, T.WARN))
+            v.addWidget(_label(str(payload.get("message", "")), 13, 400, T.SANS, T.TEXT, wrap=True))
             self._feed_box.addWidget(card)
         elif kind == "confirm_result":
             d = str(payload.get("decision", ""))
@@ -1046,7 +1079,7 @@ class WorkbenchPage(QWidget):
             if err:
                 txt += f"：{err}"
             self._feed_box.addWidget(
-                _label(txt, 11, 600, T.MONO, T.RED_DEEP if st == "failed" else T.MUTED, wrap=True)
+                _label(txt, 11.5, 500, T.SANS, T.ERR if st == "failed" else T.TEXT_3, wrap=True)
             )
         elif kind == "split":
             self._feed_box.addWidget(_label(f"已拆分为 {payload.get('count', 0)} 个子任务", 11, 400, T.MONO, T.MUTED))
@@ -1089,28 +1122,28 @@ class WorkbenchPage(QWidget):
             self._workers_box.addWidget(_group_title(f"{_STATUS_TEXT.get(st, st)}  {len(group)}"))
             for t in group:
                 card = QFrame()
-                card.setStyleSheet(
-                    f"QFrame {{ background: {T.PAPER}; border: none; border-left: 2px solid {_STATUS_COLOR.get(st, T.MUTED)}; "
-                    f"border-bottom: 1px solid {T.LINE_2}; }}"
+                T.style(
+                    card,
+                    lambda w: f"QFrame {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE}; border-radius: 10px; }}",
                 )
                 v = QVBoxLayout(card)
-                v.setContentsMargins(10, 6, 10, 6)
+                v.setContentsMargins(12, 8, 12, 8)
                 v.setSpacing(2)
-                v.addWidget(_label(t.title, 13, 600, T.SANS, T.INK, wrap=True))
+                v.addWidget(_label(t.title, 13, 550, T.SANS, T.TEXT, wrap=True))
                 wt = self._store.get_worktree(t.worktree_id) if t.worktree_id else None
                 info = f"{t.agent_key} · {_STATUS_TEXT.get(t.status, t.status)}"
                 if wt is not None:
                     info += f" · {wt.path}"
-                v.addWidget(_label(info, 11, 400, T.MONO, T.MUTED, wrap=True))
+                v.addWidget(_label(info, 11.5, 400, T.MONO, T.TEXT_3, wrap=True))
                 self._workers_box.addWidget(card)
 
     def _switch_right(self, idx: int) -> None:
         self._right.setCurrentIndex(idx)
         self._tab_diff.setChecked(idx == 0)
         self._tab_workers.setChecked(idx == 1)
-        # 切换按钮样式
-        self._tab_diff.setStyleSheet(_btn("", "primary" if idx == 0 else "ghost", small=True).styleSheet())
-        self._tab_workers.setStyleSheet(_btn("", "primary" if idx == 1 else "ghost", small=True).styleSheet())
+        # 切换按钮样式（按选中状态重算，换肤时也沿用同一规则）
+        T.restyle(self._tab_diff)
+        T.restyle(self._tab_workers)
 
     # ── 实时事件 ────────────────────────────────────────────────
     def on_orchestrator_event(self, task_id: str, kind: str, payload: dict) -> None:
@@ -1178,6 +1211,22 @@ class WorkbenchPage(QWidget):
             row.clicked.connect(self._on_task_row_clicked)
             self._task_box.addWidget(row)
             self._rows[t.id] = row
+
+    # ── 语音输入 ────────────────────────────────────────────────
+    def _on_mic_clicked(self) -> None:
+        if self._listening:
+            self.stopRequested.emit()
+        else:
+            self.listenRequested.emit()
+
+    def set_device_state(self, state: str, detail: str = "") -> None:
+        """语音运行时状态：活跃时麦克风切换为停止图标（Esc 可终止）。"""
+        active = state in ("listening", "thinking", "acting", "speaking")
+        if active == self._listening:
+            return
+        self._listening = active
+        self._mic.set_icon("stop" if active else "mic")
+        self._mic.setToolTip("停止聆听（Esc）" if active else "语音输入（Ctrl+Alt+Space）")
 
     # ── 交互动作 ────────────────────────────────────────────────
     def _on_new_task(self) -> None:

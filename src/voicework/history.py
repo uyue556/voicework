@@ -69,6 +69,7 @@ class HistoryEntry:
     session_id: str = ""
     error: str = ""
     thread_id: str = ""
+    route: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "HistoryEntry":
@@ -83,6 +84,7 @@ class HistoryEntry:
             session_id=str(data.get("session_id", "")),
             error=str(data.get("error", "")),
             thread_id=str(data.get("thread_id", "")),
+            route=str(data.get("route", "")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -290,6 +292,60 @@ class HistoryStore:
             if "updated_at" not in item:
                 item["updated_at"] = max(e.ts for e in msgs)
             item["title"] = new_title[:80]
+            meta[cid] = item
+            return self._save_meta_locked(meta)
+
+    # ── 会话级偏好（工作区 / 路由 / 模型）────────────────────────
+    @staticmethod
+    def _pref_keys() -> tuple[str, ...]:
+        from .chat_prefs import PREF_KEYS
+
+        return PREF_KEYS
+
+    def get_prefs(self, conversation_id: str) -> dict[str, str]:
+        """读取会话偏好（只返回 meta 里显式保存过的键；缺省由调用方合并默认值）。"""
+        cid = str(conversation_id or "").strip()
+        if not cid:
+            return {}
+        with self._lock:
+            meta = self._load_meta_locked()
+        item = meta.get(cid) or {}
+        return {k: str(item[k]) for k in self._pref_keys() if k in item and item[k] is not None}
+
+    def set_prefs(self, conversation_id: str, prefs: dict[str, Any]) -> bool:
+        """把会话偏好写入 meta（只更新 PREF_KEYS 里给出的键，保留标题/时间等其它字段）。"""
+        cid = str(conversation_id or "").strip()
+        if not cid or not isinstance(prefs, dict):
+            return False
+        keys = self._pref_keys()
+        clean = {k: str(prefs[k] if prefs[k] is not None else "").strip() for k in keys if k in prefs}
+        if not clean:
+            return True
+        with self._lock:
+            meta = self._load_meta_locked()
+            item = meta.get(cid) or {}
+            item.update(clean)
+            meta[cid] = item
+            return self._save_meta_locked(meta)
+
+    def get_session_workspace(self, conversation_id: str) -> str:
+        """该会话最近一次 opencode 会话所在的工作区（换工作区后需新建会话）。"""
+        cid = str(conversation_id or "").strip()
+        if not cid:
+            return ""
+        with self._lock:
+            meta = self._load_meta_locked()
+        item = meta.get(cid) or {}
+        return str(item.get("session_workspace") or "").strip()
+
+    def set_session_workspace(self, conversation_id: str, workspace: str) -> bool:
+        cid = str(conversation_id or "").strip()
+        if not cid:
+            return False
+        with self._lock:
+            meta = self._load_meta_locked()
+            item = meta.get(cid) or {}
+            item["session_workspace"] = str(workspace or "").strip()
             meta[cid] = item
             return self._save_meta_locked(meta)
 

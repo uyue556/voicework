@@ -1,6 +1,6 @@
-"""首次使用 / 设置页复用的模型配置向导（方向 F：米纸底、方角、墨线、朱红主按钮）。
+"""首次使用 / 设置页复用的模型配置向导（Codex 风格圆角卡片）。
 
-填写 ASR、TTS、LLM、VLM 四类服务的 API Key、地址与模型名；
+填写 ASR、TTS、LLM 三类服务的 API Key、地址与模型名；
 每类可选「预设」或「自定义接口」，保存后统一写入 .env 并同步 yaml provider。
 """
 from __future__ import annotations
@@ -10,7 +10,6 @@ from typing import Any
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -28,10 +27,11 @@ from .title_bar import FramelessDialog, WindowControls, hit_test_frameless, inst
 
 
 def _label(text: str, px: int = 13, weight: int = 400, family: str = T.SANS,
-           color: str = T.INK) -> QLabel:
+           color: str = T.TEXT, wrap: bool = False) -> QLabel:
     lb = QLabel(text)
     lb.setFont(T.qfont(px, weight, family))
-    lb.setStyleSheet(f"color: {color}; background: transparent;")
+    lb.setStyleSheet(f"color: {color}; background: transparent; border: none;")
+    lb.setWordWrap(wrap)
     return lb
 
 
@@ -45,8 +45,8 @@ class ModelSetupDialog(FramelessDialog):
         self._first_run = first_run
         self.setModal(True)
         self._frameless_resizable = True
-        self.resize(800, 860)
-        self.setMinimumSize(680, 560)
+        self.resize(760, 820)
+        self.setMinimumSize(640, 540)
         self.setStyleSheet(self._qss())
 
         self._cfg = sio.load_model_config()
@@ -54,27 +54,27 @@ class ModelSetupDialog(FramelessDialog):
 
         root = self.body_layout
         root.setSpacing(0)
+        root.setContentsMargins(0, 0, 0, 0)
 
-        # ── 报头 ──
+        # ── 头部 ──
         head = QFrame()
         head.setObjectName("SetupHead")
         head.setStyleSheet(
-            f"QFrame#SetupHead {{ background: {T.PAPER}; border: none; border-bottom: 1px solid {T.INK}; }}"
+            f"QFrame#SetupHead {{ background: {T.BG}; border: none; border-bottom: 1px solid {T.LINE}; }}"
         )
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(36, 20, 36, 18)
+        hl.setContentsMargins(32, 20, 14, 18)
         hl.setSpacing(12)
-        hl.addWidget(GeomMark(28), 0, Qt.AlignTop)
+        hl.addWidget(GeomMark(30), 0, Qt.AlignTop)
         hv = QVBoxLayout()
         hv.setContentsMargins(0, 0, 0, 0)
         hv.setSpacing(4)
-        hv.addWidget(_label("模型配置向导", 24, 900, T.SERIF_BLACK, T.INK))
+        hv.addWidget(_label("模型配置向导", 18, 620, T.SANS, T.TEXT))
         sub = _label(
             "填写模型 API 后即可语音对话与播报。密钥只写入 .env，不会进入代码或 yaml；"
             "每类服务可用预设，也可以切换为自定义兼容接口。",
-            13, 400, T.SANS, T.MUTED,
+            12.5, 400, T.SANS, T.TEXT_2, wrap=True,
         )
-        sub.setWordWrap(True)
         hv.addWidget(sub)
         hl.addLayout(hv, 1)
         self._controls = WindowControls(show_min=False, show_max=False, show_close=True)
@@ -85,9 +85,10 @@ class ModelSetupDialog(FramelessDialog):
 
         # ── 滚动内容 ──
         inner = QWidget()
+        inner.setStyleSheet(f"background: {T.BG};")
         il = QVBoxLayout(inner)
-        il.setContentsMargins(36, 22, 36, 24)
-        il.setSpacing(26)
+        il.setContentsMargins(28, 20, 28, 22)
+        il.setSpacing(14)
         for svc in sio.MODEL_SERVICES:
             il.addWidget(self._build_service(svc))
         il.addStretch(1)
@@ -98,11 +99,8 @@ class ModelSetupDialog(FramelessDialog):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setStyleSheet(
-            f"QScrollArea#SetupScroll {{ background: {T.PAPER}; border: none; }}"
-            f"QScrollArea#SetupScroll > QWidget > QWidget {{ background: {T.PAPER}; }}"
-            f"QScrollBar:vertical {{ width: 10px; background: transparent; border: none; }}"
-            f"QScrollBar::handle:vertical {{ background: {T.LINE}; min-height: 24px; border-radius: 0; margin: 0 3px; }}"
-            f"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}"
+            f"QScrollArea#SetupScroll {{ background: {T.BG}; border: none; }}"
+            f"QScrollArea#SetupScroll > QWidget > QWidget {{ background: {T.BG}; }}"
         )
         scroll.setWidget(inner)
         root.addWidget(scroll, 1)
@@ -110,50 +108,48 @@ class ModelSetupDialog(FramelessDialog):
         # ── 固定底栏 ──
         foot = QFrame()
         foot.setObjectName("SetupFoot")
-        foot.setFixedHeight(76)
+        foot.setFixedHeight(64)
         foot.setStyleSheet(
-            f"QFrame#SetupFoot {{ background: {T.PAPER}; border: none; border-top: 1px solid {T.INK}; }}"
+            f"QFrame#SetupFoot {{ background: {T.BG}; border: none; border-top: 1px solid {T.LINE}; }}"
         )
         fl = QHBoxLayout(foot)
-        fl.setContentsMargins(36, 0, 36, 0)
-        fl.setSpacing(12)
+        fl.setContentsMargins(28, 0, 24, 0)
+        fl.setSpacing(10)
         fl.setAlignment(Qt.AlignVCenter)
-        self._status = _label("", 13, 400, T.SANS, T.RED_DEEP)
-        self._status.setWordWrap(True)
+        self._status = _label("", 12.5, 400, T.SANS, T.ERR, wrap=True)
         fl.addWidget(self._status, 1)
         self._skip_btn = QPushButton("稍后填写" if first_run else "取消")
-        self._skip_btn.setObjectName("GhostButton")
         self._skip_btn.setCursor(Qt.PointingHandCursor)
-        self._skip_btn.setFixedHeight(42)
+        self._skip_btn.setFocusPolicy(Qt.NoFocus)
+        self._skip_btn.setFixedHeight(34)
         self._skip_btn.setStyleSheet(
-            f"QPushButton#GhostButton {{ background: transparent; color: {T.INK}; border: 1px solid {T.INK}; "
-            f"padding: 0 20px; font-family: '{T.SANS}'; font-size: 14px; }}"
-            f"QPushButton#GhostButton:hover {{ background: {T.PAPER_2}; }}"
+            f"QPushButton {{ background: transparent; color: {T.TEXT}; border: 1px solid {T.LINE_STRONG}; "
+            f"border-radius: 9px; padding: 0 16px; font-family: {T.SANS_QSS}; font-size: 13px; }}"
+            f"QPushButton:hover {{ background: {T.BG_HOVER}; }}"
         )
         self._skip_btn.clicked.connect(self.reject)
         fl.addWidget(self._skip_btn)
         self._save_btn = QPushButton("保存并应用")
-        self._save_btn.setObjectName("SaveButton")
         self._save_btn.setCursor(Qt.PointingHandCursor)
-        self._save_btn.setFixedHeight(42)
+        self._save_btn.setFocusPolicy(Qt.NoFocus)
+        self._save_btn.setFixedHeight(34)
         self._save_btn.setStyleSheet(
-            f"QPushButton#SaveButton {{ background: {T.RED_DEEP}; color: {T.PAPER}; border: none; "
-            f"padding: 0 26px; font-family: '{T.SANS}'; font-size: 14px; font-weight: 600; }}"
-            f"QPushButton#SaveButton:hover {{ background: {T.RED_HOVER}; }}"
+            f"QPushButton {{ background: {T.PRIMARY}; color: {T.ON_PRIMARY}; border: none; "
+            f"border-radius: 999px; padding: 0 20px; font-family: {T.SANS_QSS}; font-size: 13px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: {T.PRIMARY_HOVER}; }}"
         )
         self._save_btn.clicked.connect(self._on_save)
         fl.addWidget(self._save_btn)
         root.addWidget(foot)
         if first_run:
-            self._status.setStyleSheet(f"color: {T.MUTED}; background: transparent;")
-            self._status.setText("可先跳过，稍后在 设置 → 模型配置向导 或 模型服务 中修改。")
+            self._status.setStyleSheet(f"color: {T.TEXT_3}; background: transparent;")
+            self._status.setText("可先跳过，稍后在 设置 → 模型配置向导 中修改。")
 
     # ── 样式 ────────────────────────────────────────────────────
     def _qss(self) -> str:
         return (
-            f"QDialog {{ background: {T.PAPER}; border: 1px solid {T.INK}; }}"
-            f"QLabel {{ background: transparent; }}"
-            f"QToolTip {{ background: {T.INK}; color: {T.PAPER}; border: none; padding: 4px 8px; font-size: 12px; }}"
+            T.base_qss()
+            + f" QDialog {{ background: {T.BG}; }} QLabel {{ background: transparent; }}"
         )
 
     def nativeEvent(self, eventType, message):  # noqa: N802
@@ -163,39 +159,27 @@ class ModelSetupDialog(FramelessDialog):
         return super().nativeEvent(eventType, message)
 
     def _field_qss(self, readonly: bool = False) -> str:
-        color = T.MUTED if readonly else T.INK
-        line = T.LINE if readonly else T.INK_2
-        focus = "" if readonly else f"QLineEdit:focus {{ border-bottom: 1px solid {T.INK}; }}"
+        color = T.TEXT_3 if readonly else T.TEXT
         return (
-            f"QLineEdit {{ background: transparent; border: none; "
-            f"border-bottom: 1px solid {line}; border-radius: 0; padding: 0 2px; "
-            f"color: {color}; font-family: '{T.SANS}'; font-size: 13px; }}"
-            + focus
+            f"QLineEdit {{ background: {T.BG if readonly else T.BG_ELEV}; border: 1px solid {T.LINE_STRONG}; "
+            f"border-radius: 8px; padding: 0 10px; color: {color}; font-family: {T.MONO_QSS}; font-size: 12.5px; "
+            f"selection-background-color: {T.ACCENT}; }}"
+            f"QLineEdit:focus {{ border-color: {T.TEXT_3}; }}"
         )
 
     def _field_row(self, parent_lay: QVBoxLayout, label: str, value: str, *,
                    mono: bool = False, password: bool = False, placeholder: str = "") -> QLineEdit:
-        row = QFrame()
-        row.setObjectName("FieldRow")
-        row.setStyleSheet(
-            f"QFrame#FieldRow {{ background: transparent; border: none; border-bottom: 1px solid {T.LINE_2}; }}"
-        )
+        row = QWidget()
+        row.setStyleSheet("background: transparent; border: none;")
         h = QHBoxLayout(row)
-        h.setContentsMargins(0, 5, 0, 5)
+        h.setContentsMargins(0, 4, 0, 4)
         h.setSpacing(12)
-        lb = _label(label, 13, 400, T.SANS, T.INK_2)
-        lb.setFixedWidth(132)
+        lb = _label(label, 12.5, 400, T.SANS, T.TEXT_2)
+        lb.setFixedWidth(112)
         h.addWidget(lb, 0, Qt.AlignVCenter)
         le = QLineEdit(value)
-        le.setFixedHeight(34)
+        le.setFixedHeight(32)
         le.setStyleSheet(self._field_qss())
-        if mono:
-            le.setFont(T.qfont(13, 400, T.MONO))
-            le.setStyleSheet(self._field_qss().replace(f"'{T.SANS}'", f"'{T.MONO}'"))
-        pal = le.palette()
-        pal.setColor(QPalette.PlaceholderText, QColor(T.MUTED))
-        pal.setColor(QPalette.Text, QColor(T.INK))
-        le.setPalette(pal)
         if password:
             le.setEchoMode(QLineEdit.Password)
         if placeholder:
@@ -204,36 +188,34 @@ class ModelSetupDialog(FramelessDialog):
         parent_lay.addWidget(row)
         return le
 
-    # ── 单个服务分组 ────────────────────────────────────────────
+    # ── 单个服务卡片 ────────────────────────────────────────────
     def _build_service(self, svc: dict[str, Any]) -> QWidget:
-        box = QWidget()
-        v = QVBoxLayout(box)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
+        card = QFrame()
+        card.setObjectName("SetupCard")
+        card.setStyleSheet(
+            f"QFrame#SetupCard {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE}; border-radius: 14px; }}"
+        )
+        v = QVBoxLayout(card)
+        v.setContentsMargins(16, 12, 16, 12)
+        v.setSpacing(2)
 
-        line = QFrame()
-        line.setFixedHeight(2)
-        line.setStyleSheet(f"background: {T.INK}; border: none;")
-        v.addWidget(line)
-
-        head = QFrame()
+        head = QWidget()
         head.setStyleSheet("background: transparent; border: none;")
         hh = QHBoxLayout(head)
-        hh.setContentsMargins(0, 10, 0, 2)
-        hh.setSpacing(12)
+        hh.setContentsMargins(0, 0, 0, 2)
+        hh.setSpacing(10)
         title_col = QVBoxLayout()
         title_col.setContentsMargins(0, 0, 0, 0)
         title_col.setSpacing(2)
         title_row = QHBoxLayout()
         title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(10)
-        title_row.addWidget(_label(svc["title"], 14, 700, T.SERIF, T.RED_DEEP))
-        status = _label("", 12, 400, T.SANS, T.MUTED)
+        title_row.setSpacing(8)
+        title_row.addWidget(_label(svc["title"], 14, 600, T.SANS, T.TEXT))
+        status = _label("", 11.5, 400, T.SANS, T.TEXT_3)
         title_row.addWidget(status, 0, Qt.AlignVCenter)
         title_row.addStretch(1)
         title_col.addLayout(title_row)
-        desc = _label(f"预设：{svc['preset']}　｜　{svc['protocol']}", 12, 400, T.SANS, T.MUTED)
-        desc.setWordWrap(True)
+        desc = _label(f"预设：{svc['preset']}　·　{svc['protocol']}", 12, 400, T.SANS, T.TEXT_3, wrap=True)
         title_col.addWidget(desc)
         hh.addLayout(title_col, 1)
 
@@ -242,7 +224,7 @@ class ModelSetupDialog(FramelessDialog):
         cust_col = QHBoxLayout()
         cust_col.setContentsMargins(0, 0, 0, 0)
         cust_col.setSpacing(8)
-        cust_col.addWidget(_label("自定义接口", 12, 400, T.SANS, T.INK_2), 0, Qt.AlignVCenter)
+        cust_col.addWidget(_label("自定义接口", 12, 400, T.SANS, T.TEXT_2), 0, Qt.AlignVCenter)
         cust_col.addWidget(custom, 0, Qt.AlignVCenter)
         hh.addLayout(cust_col, 0)
         v.addWidget(head)
@@ -271,7 +253,7 @@ class ModelSetupDialog(FramelessDialog):
         custom.toggled.connect(lambda _=False, sid=svc["id"]: self._on_custom_toggled(sid))
         api_key.textChanged.connect(lambda _t, sid=svc["id"]: self._update_status(sid))
         self._update_status(svc["id"])
-        return box
+        return card
 
     def _apply_custom_state(self, sid: str) -> None:
         row = self._rows[sid]
@@ -283,14 +265,14 @@ class ModelSetupDialog(FramelessDialog):
                 le.setReadOnly(False)
                 le.setStyleSheet(self._field_qss())
                 pal = le.palette()
-                pal.setColor(QPalette.Text, QColor(T.INK))
+                pal.setColor(QPalette.Text, QColor(T.TEXT))
                 le.setPalette(pal)
             else:
                 le.setText(svc["defaults"].get(f["key"], ""))
                 le.setReadOnly(True)
                 le.setStyleSheet(self._field_qss(readonly=True))
                 pal = le.palette()
-                pal.setColor(QPalette.Text, QColor(T.MUTED))
+                pal.setColor(QPalette.Text, QColor(T.TEXT_3))
                 le.setPalette(pal)
 
     def _on_custom_toggled(self, sid: str) -> None:
@@ -302,7 +284,7 @@ class ModelSetupDialog(FramelessDialog):
         has_key = bool(row["api_key"].text().strip())
         row["status"].setText("已配置" if has_key else "未填写 API Key")
         row["status"].setStyleSheet(
-            f"color: {T.BLUE_DEEP if has_key else T.MUTED}; background: transparent;"
+            f"color: {T.OK if has_key else T.TEXT_3}; background: transparent; border: none;"
         )
 
     # ── 保存 ────────────────────────────────────────────────────
@@ -325,13 +307,13 @@ class ModelSetupDialog(FramelessDialog):
     def _on_save(self) -> None:
         cfg, errors = self._collect()
         if errors:
-            self._status.setStyleSheet(f"color: {T.RED_DEEP}; background: transparent;")
+            self._status.setStyleSheet(f"color: {T.ERR}; background: transparent;")
             self._status.setText("请检查：" + "；".join(errors[:2]))
             return
         try:
             sio.save_model_config(cfg)
         except Exception as e:  # noqa: BLE001
-            self._status.setStyleSheet(f"color: {T.RED_DEEP}; background: transparent;")
+            self._status.setStyleSheet(f"color: {T.ERR}; background: transparent;")
             self._status.setText(f"保存失败: {type(e).__name__}: {e}")
             return
         self.saved.emit()

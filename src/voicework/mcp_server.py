@@ -63,8 +63,8 @@ def _tool_status() -> dict:
         models = sio.configured_service_count()
         total = len(sio.MODEL_SERVICES)
     except Exception:
-        models = sum(1 for k in ("VOLC_ASR_API_KEY", "DASHSCOPE_API_KEY", "DEEPSEEK_API_KEY", "MIMO_API_KEY") if os.environ.get(k))
-        total = 4
+        models = sum(1 for k in ("VOLC_ASR_API_KEY", "DEEPSEEK_API_KEY", "MIMO_API_KEY") if os.environ.get(k))
+        total = 3
     return {
         "opencode": {"base_url": oc.get("base_url", ""), "password_loaded": bool(pw)},
         "models_configured": f"{models}/{total}",

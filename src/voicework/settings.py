@@ -192,16 +192,12 @@ class Settings:
         return self._data.get("llm", {})
 
     @property
-    def vlm(self) -> dict[str, Any]:
-        return self._data.get("vlm", {})
+    def chat(self) -> dict[str, Any]:
+        return self._data.get("chat", {})
 
     @property
     def tts(self) -> dict[str, Any]:
         return self._data.get("tts", {})
-
-    @property
-    def capture(self) -> dict[str, Any]:
-        return self._data.get("capture", {})
 
 
 def load_settings(settings_file: Path | None = None) -> Settings:

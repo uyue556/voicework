@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(SPECPATH).parent  # noqa: F821
 ASSETS = ROOT / "assets"
 CONFIG = ROOT / "config"
+VENDOR = ROOT / "vendor"
 
 a = Analysis(
     [str(ROOT / "packaging" / "entry_exe.py")],
@@ -24,11 +25,15 @@ a = Analysis(
     binaries=[],
     datas=[
         (str(CONFIG / "settings.yaml"), "config"),
-        (str(CONFIG / "prompts"), "config/prompts"),
-        (str(CONFIG / "skills"), "config/skills"),
         (str(ASSETS / "icon.ico"), "assets"),
         (str(ASSETS / "icon.png"), "assets"),
         (str(ROOT / ".env.example"), "."),
+        # 电脑操控 sidecar（dsh-skydive 引擎，MIT）：宿主脚本 + 引擎 JS + C# 原生桥源码
+        (str(VENDOR / "skydive_host.mjs"), "skydive"),
+        (str(VENDOR / "dsh-skydive" / "package.json"), "skydive/dsh-skydive"),
+        (str(VENDOR / "dsh-skydive" / "LICENSE"), "skydive/dsh-skydive"),
+        (str(VENDOR / "dsh-skydive" / "lib"), "skydive/dsh-skydive/lib"),
+        (str(VENDOR / "dsh-skydive" / "native" / "SkydiveNative.cs"), "skydive/dsh-skydive/native"),
     ],
     hiddenimports=[
         "voicework.ui.app",
@@ -56,6 +61,8 @@ a = Analysis(
         "voicework.workbench.review",
         "voicework.workbench.model_catalog",
         "voicework.workbench.opencode_sync",
+        "voicework.computer",
+        "voicework.computer.sidecar",
         "voicework.workbench.git_ops",
         "voicework.workbench.backends",
         "voicework.workbench.backends.opencode_backend",

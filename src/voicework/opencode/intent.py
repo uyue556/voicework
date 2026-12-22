@@ -1,11 +1,13 @@
 """意图分流：判断一句话该由谁处理。
 
-三种结论（``ROUTE_*``）：
+四种结论（``ROUTE_*``）：
   - ``chat``      闲聊 / 常识问答：DeepSeek 直接回答（低延迟）；
-  - ``agent``     需要工具 / 外部信息 / 操作电脑：交给本机 opencode 执行；
+  - ``agent``     动手任务 / 实时信息 / 代码文件 / 联网检索：交给本机 opencode 执行；
+  - ``computer``  直接操作电脑界面（看屏幕、点按钮、填输入框、拖拽、切窗口、操作浏览器/桌面应用）：
+                  交给 dsh-skydive 引擎（computer/ 通道）执行；
   - ``uncertain`` 规则拿不准：由调用方用一次极短 LLM 分类兜底（失败回退 chat）。
 
-规则顺序：动手动词 / 实时信息信号 → agent；寒暄、问句句式 → chat；其余 → uncertain。
+规则顺序：GUI 操控信号 → computer；动手动词 / 实时信息信号 → agent；寒暄、问句句式 → chat；其余 → uncertain。
 误判补救：对话页每条未调用工具的回复旁有「交给 Agent 重做」按钮，可一键改派给 opencode。
 """
 from __future__ import annotations
@@ -14,6 +16,7 @@ import re
 
 ROUTE_CHAT = "chat"
 ROUTE_AGENT = "agent"
+ROUTE_COMPUTER = "computer"
 ROUTE_UNCERTAIN = "uncertain"
 
 # 明确的「动手干活」动词/意图词
@@ -55,11 +58,23 @@ _AGENT_SIGNALS = (
 )
 
 
+# 电脑界面操控信号：命中即判 computer（看屏幕操作桌面 / 浏览器 / 任意应用界面）
+_COMPUTER_PATTERNS = (
+    r"(屏幕上|屏幕里|屏幕上的|页面里|页面上|这个页面|当前页面|这个窗口|当前窗口|界面上|界面里|窗口里|"
+    r"网页上|网页里|浏览器|标签页|地址栏|搜索框|输入框|下拉框|勾选框|复选框|弹窗|对话框|按钮)",
+    r"(点一下|点一点|点击|双击|右键|点开|点掉|帮我点|点按|点到)",
+    r"(填表|填写|填入|输入到|输入进|拖拽|拖动|滚到|滚动|向下滚|向上滚|切换窗口|切到这个窗口|切回)",
+)
+
+
 def route(text: str) -> str:
-    """纯规则三分类：返回 ``ROUTE_CHAT`` / ``ROUTE_AGENT`` / ``ROUTE_UNCERTAIN``。"""
+    """纯规则分类：返回 ``ROUTE_CHAT`` / ``ROUTE_AGENT`` / ``ROUTE_COMPUTER`` / ``ROUTE_UNCERTAIN``。"""
     t = (text or "").strip()
     if not t:
         return ROUTE_CHAT
+    # 明确要操作界面（看屏幕 / 点击 / 输入 / 拖拽…）→ computer
+    if any(re.search(pat, t) for pat in _COMPUTER_PATTERNS):
+        return ROUTE_COMPUTER
     # 动手词 / 实时信息信号优先：问句里带这些也走 agent（如「今天珠海的天气怎么样？」）
     if any(w in t for w in _ACTION_WORDS):
         return ROUTE_AGENT
@@ -72,9 +87,9 @@ def route(text: str) -> str:
 
 
 def looks_like_action(text: str) -> bool | None:
-    """兼容旧接口：True=明确动手，False=明确闲聊，None=拿不准。"""
+    """兼容旧接口：True=明确动手（含电脑操控），False=明确闲聊，None=拿不准。"""
     verdict = route(text)
-    if verdict == ROUTE_AGENT:
+    if verdict in (ROUTE_AGENT, ROUTE_COMPUTER):
         return True
     if verdict == ROUTE_CHAT:
         return False
@@ -85,13 +100,14 @@ _CLASSIFY_PROMPT = (
     "判断用户这句话该由谁处理：\n"
     "A = 直接回答即可：寒暄、常识、观点、写作/翻译/解释这类不需要外部信息或操作电脑的问题。\n"
     "B = 需要调用工具或执行 Agent：查询实时信息（天气、新闻、股价、汇率等）、上网搜索、"
-    "读写文件、运行命令、操作电脑、写或改代码。\n"
-    "只回复一个字母 A 或 B，不要解释。"
+    "读写文件、运行命令、写或改代码。\n"
+    "C = 需要直接操作电脑界面：看屏幕、点击按钮、填写输入框、拖拽、滚动、切换窗口、操作浏览器或任意桌面应用。\n"
+    "只回复一个字母 A、B 或 C，不要解释。"
 )
 
 
 async def classify_route(text: str, llm=None) -> str:
-    """判定最终路由（只返回 ``ROUTE_CHAT`` 或 ``ROUTE_AGENT``）。
+    """判定最终路由：返回 ``ROUTE_CHAT`` / ``ROUTE_AGENT`` / ``ROUTE_COMPUTER``。
 
     规则先判；拿不准时若提供了 LLM 客户端，用一次极短调用分类；失败回退 chat。
     """
@@ -111,11 +127,16 @@ async def classify_route(text: str, llm=None) -> str:
             if len("".join(parts)) >= 8:
                 break
         head = "".join(parts).strip().lstrip("*`\"' \t\r\n").upper()
-        return ROUTE_AGENT if head.startswith("B") else ROUTE_CHAT
+        first = head[:1]
+        if first == "C":
+            return ROUTE_COMPUTER
+        if first == "B":
+            return ROUTE_AGENT
+        return ROUTE_CHAT
     except Exception:
         return ROUTE_CHAT
 
 
 async def classify(text: str, llm=None) -> bool:
-    """兼容旧接口：True=交给 opencode，False=LLM 直接回答。"""
-    return (await classify_route(text, llm)) == ROUTE_AGENT
+    """兼容旧接口：True=交给 Agent 执行（opencode 或电脑操控），False=LLM 直接回答。"""
+    return (await classify_route(text, llm)) in (ROUTE_AGENT, ROUTE_COMPUTER)

@@ -121,6 +121,12 @@ class SessionManager:
         self._save()
         return sid
 
+    def set_workdir(self, workdir: str) -> None:
+        """更新后续新建会话使用的工作目录（已恢复的旧会话不受影响）。"""
+        w = str(workdir or "").strip()
+        if w:
+            self._workdir = w
+
     def touch(self) -> None:
         self._last_used = time.time()
         self._save()

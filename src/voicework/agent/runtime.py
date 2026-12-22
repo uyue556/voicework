@@ -55,6 +55,7 @@ class AgentRuntime:
         self._cur_user: str = ""
         self._cur_tools: list[dict] = []
         self._cur_assistant: list[str] = []
+        self._cur_error: str = ""
         self._history = None
         self._session_id: str = ""
         # 对话线程：同一 thread_id 的轮次互相有上下文；可从历史记录跳回继续
@@ -62,6 +63,12 @@ class AgentRuntime:
         self._round_thread_id: str = ""
         self._chat_history: list[dict[str, str]] = []
         self._resume_session_id: str = ""
+        # 会话级偏好：工作区 / 路由模式 / 对话模型 / Agent 模型（输入卡片可改）
+        from ..chat_prefs import defaults_from_settings
+
+        self._prefs: dict[str, str] = defaults_from_settings(settings)
+        self._session_workspace: str = ""   # 当前 opencode 会话所属工作区
+        self._cur_route: str = ""           # 本轮实际路由标记（写入历史）
         # 轮次回撤：epoch 使在途旧轮次失效；锁保护历史写入与截断的临界区
         self._record_epoch: int = 0
         self._round_epoch: int = 0
@@ -71,10 +78,24 @@ class AgentRuntime:
         self._speak_lock_loop: asyncio.AbstractEventLoop | None = None
         # 是否有一轮对话/任务在执行（含语音聆听、打字回复、改派重做），防止并发改派
         self._busy: bool = False
+        # 电脑操控（dsh-skydive sidecar）：按需拉起；任务期间记录客户端与待审批状态
+        self._skydive_sidecar = None
+        self._skydive_client = None
+        self._skydive_approval: dict | None = None
 
     # ── 外部 ────────────────────────────────────────────────────
     def set_level_callback(self, cb) -> None:
         self._mic.set_level_callback(cb)
+
+    def prefs(self) -> dict[str, str]:
+        return dict(self._prefs)
+
+    def set_prefs(self, prefs: dict | None) -> dict[str, str]:
+        """更新当前会话偏好（工作区 / 路由 / 对话模型 / Agent 模型）。"""
+        from ..chat_prefs import normalize_prefs
+
+        self._prefs = normalize_prefs(prefs if isinstance(prefs, dict) else self._prefs, self._s)
+        return dict(self._prefs)
 
     def _get_history(self):
         """延迟加载历史存储（data/history.jsonl）。"""
@@ -106,7 +127,9 @@ class AgentRuntime:
             pass
 
     def switch_conversation(self, conversation_id: str) -> dict:
-        """切换到指定历史会话：恢复整段 LLM 上下文与 opencode 会话。"""
+        """切换到指定历史会话：恢复 LLM 上下文、会话偏好与 opencode 会话。"""
+        from ..chat_prefs import default_workspace, prefs_from_meta
+
         cid = (conversation_id or "").strip()
         entries = self._get_history().messages(cid) if cid else []
         if not entries:
@@ -121,14 +144,26 @@ class AgentRuntime:
                 chat.append({"role": "assistant", "content": a})
         self._chat_history = chat[-20:]
         self._thread_id = cid
+        self._prefs = prefs_from_meta(self._get_history().get_prefs(cid), self._s)
         sid = next((e.session_id.strip() for e in reversed(entries) if e.session_id.strip()), "")
+        self._session_workspace = ""
+        if sid:
+            sw = self._get_history().get_session_workspace(cid) or default_workspace(self._s)
+            if sw and sw != self._prefs["workspace"]:
+                sid = ""  # 工作区已变更：旧 opencode 会话不复用，下一条 Agent 任务新建
+            else:
+                self._session_workspace = sw
         self._resume_session_id = sid
+        self._session_id = sid
         self._sync_opencode_session(sid)
-        return {"ok": True, "thread_id": cid, "session_id": sid, "turns": len(entries)}
+        return {"ok": True, "thread_id": cid, "session_id": sid, "turns": len(entries),
+                "prefs": dict(self._prefs)}
 
     def resume_conversation(self, ts: float, thread_hint: str = "") -> dict:
-        """从历史记录跳回某段对话：恢复 LLM 上下文与 opencode 会话。"""
+        """从历史记录跳回某段对话：恢复 LLM 上下文、会话偏好与 opencode 会话。"""
         import uuid
+
+        from ..chat_prefs import default_workspace, prefs_from_meta
 
         entries = self._get_history().load()
         target = next((e for e in entries if abs(e.ts - float(ts)) < 1e-3), None)
@@ -146,8 +181,17 @@ class AgentRuntime:
                 chat.append({"role": "assistant", "content": a})
         self._chat_history = chat[-20:]
         self._thread_id = target.thread_id.strip() or uuid.uuid4().hex[:12]
+        self._prefs = prefs_from_meta(self._get_history().get_prefs(self._thread_id), self._s)
         sid = next((e.session_id.strip() for e in reversed(prefix) if e.session_id.strip()), "")
+        self._session_workspace = ""
+        if sid:
+            sw = self._get_history().get_session_workspace(self._thread_id) or default_workspace(self._s)
+            if sw and sw != self._prefs["workspace"]:
+                sid = ""
+            else:
+                self._session_workspace = sw
         self._resume_session_id = sid
+        self._session_id = sid
         self._sync_opencode_session(sid)
         return {
             "ok": True,
@@ -155,16 +199,24 @@ class AgentRuntime:
             "session_id": sid,
             "turns": len(prefix),
             "entry": target.to_dict(),
+            "prefs": dict(self._prefs),
         }
 
-    def start_new_conversation(self) -> None:
-        """开始新对话：清空上下文与 opencode 会话沿用状态。"""
+    def start_new_conversation(self, prefs: dict | None = None) -> None:
+        """开始新对话：清空上下文与 opencode 会话沿用状态；可选重置会话偏好。"""
         import uuid
+
+        from ..chat_prefs import defaults_from_settings, normalize_prefs
 
         self._thread_id = uuid.uuid4().hex[:12]
         self._round_thread_id = ""
         self._chat_history = []
         self._resume_session_id = ""
+        self._session_id = ""
+        self._session_workspace = ""
+        self._cur_route = ""
+        src = prefs if isinstance(prefs, dict) else defaults_from_settings(self._s)
+        self._prefs = normalize_prefs(src, self._s)
         self._sync_opencode_session("")
 
     def _record_round(self, user_text: str) -> None:
@@ -188,9 +240,22 @@ class AgentRuntime:
                     assistant="".join(self._cur_assistant).strip(),
                     tools=list(self._cur_tools),
                     session_id=self._session_id,
+                    error=self._cur_error,
                     thread_id=self._round_thread_id or self._ensure_thread_id(),
+                    route=self._cur_route,
                 )
-                self._get_history().append(entry)
+                store = self._get_history()
+                store.append(entry)
+                # 会话偏好随首轮 / 每轮落库（旧会话缺字段时由读取方合并默认值）
+                try:
+                    store.set_prefs(entry.thread_id, self._prefs)
+                    if self._session_id and self._cur_route in ("auto_agent", "opencode"):
+                        store.set_session_workspace(
+                            entry.thread_id,
+                            self._session_workspace or self._prefs.get("workspace", ""),
+                        )
+                except Exception:
+                    pass
                 self._bus.emit(Event(ev.EVT_HISTORY_SAVED, {"entry": entry.to_dict()}))
             except Exception:
                 pass
@@ -199,6 +264,8 @@ class AgentRuntime:
         self._cur_user = user_text
         self._cur_tools = []
         self._cur_assistant = []
+        self._cur_error = ""
+        self._cur_route = ""
         self._round_epoch = getattr(self, "_record_epoch", 0)
         # 记录本轮所属会话；中途切换会话也不会把结果写错地方
         self._round_thread_id = self._ensure_thread_id()
@@ -253,6 +320,7 @@ class AgentRuntime:
                     self._round_thread_id = ""
                 self._resume_session_id = ""
                 self._session_id = ""
+                self._session_workspace = ""
                 self._sync_opencode_session("")
             return {
                 "ok": True,
@@ -263,7 +331,7 @@ class AgentRuntime:
             }
 
     def cancel(self) -> None:
-        """Esc / 停止：取消当前聆听或播报，并打断 opencode 任务。"""
+        """Esc / 停止：取消当前聆听或播报，并打断 opencode / 电脑操控任务。"""
         self._cancel.set()
         self._player.stop()
         # 打断 opencode 会话（在事件循环线程里跑）
@@ -272,6 +340,20 @@ class AgentRuntime:
         if runner is not None and loop is not None and not loop.is_closed():
             try:
                 asyncio.run_coroutine_threadsafe(runner.cancel(), loop)
+            except Exception:
+                pass
+        # 打断电脑操控任务（POST /stop → 引擎释放键鼠并停手）
+        sd_client = self._skydive_client
+        if sd_client is not None and loop is not None and not loop.is_closed():
+            try:
+                asyncio.run_coroutine_threadsafe(sd_client.stop("user_cancel"), loop)
+            except Exception:
+                pass
+        # 未答复的电脑操控审批按中止处理
+        sa = self._skydive_approval
+        if sa is not None:
+            try:
+                sa["loop"].call_soon_threadsafe(sa["queue"].put_nowait, "abort")
             except Exception:
                 pass
         # 未答复的权限请求一律按拒绝
@@ -285,6 +367,14 @@ class AgentRuntime:
 
     def answer_confirm(self, approved: bool) -> None:
         """HUD 确认卡片 / 语音「确认」「取消」的入口（线程安全）。"""
+        sa = self._skydive_approval
+        if sa is not None:
+            self._current_permission_id = None
+            try:
+                sa["loop"].call_soon_threadsafe(sa["queue"].put_nowait, "approve" if approved else "abort")
+            except Exception:
+                pass
+            return
         req_id = self._current_permission_id
         if not req_id:
             return
@@ -416,7 +506,7 @@ class AgentRuntime:
 
     async def _reply(self, user_text: str) -> None:
         from ..brain.llm import LLMClient
-        from ..opencode.intent import ROUTE_AGENT, classify_route
+        from ..opencode.intent import ROUTE_AGENT, ROUTE_CHAT, ROUTE_COMPUTER, classify_route
 
         self._bus.emit(Event(ev.EVT_USER_TEXT, {"text": user_text}))
         self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_THINKING}))
@@ -432,13 +522,56 @@ class AgentRuntime:
                 return
 
         if not ((self._s.llm or {}).get("api_key") or "").strip():
-            self._bus.emit(Event(ev.EVT_ERROR, {"message": "LLM API Key 未配置，请在设置 → 模型服务 或配置向导填写"}))
-            self._record_round(user_text)
+            if (self._prefs.get("route") or "auto") in ("auto", "chat") and not self._prefs.get("chat_model"):
+                self._bus.emit(Event(ev.EVT_ERROR, {"message": "LLM API Key 未配置，请在设置 → 模型服务 或配置向导填写"}))
+                self._record_round(user_text)
+                return
+        # 0) 当前会话偏好：路由模式 / 对话模型档案
+        from ..brain.llm import find_chat_model, list_chat_models
+
+        route_pref = (self._prefs.get("route") or "auto").strip().lower()
+        if route_pref not in ("auto", "chat", "opencode", "computer"):
+            route_pref = "auto"
+        llm = None
+        if route_pref in ("auto", "chat"):
+            profile_id = (self._prefs.get("chat_model") or "").strip()
+            profile = find_chat_model(self._s, profile_id) if profile_id else None
+            if profile_id and profile is None:
+                # 自定义模型已被删除：提示并回退默认模型
+                self._bus.emit(Event(ev.EVT_ERROR, {"message": f"自定义模型「{profile_id}」已不存在，已回退默认模型"}))
+                profile = None
+            if profile is None and not ((self._s.llm or {}).get("api_key") or "").strip():
+                self._bus.emit(Event(ev.EVT_ERROR, {"message": "LLM API Key 未配置，请在设置 → 模型服务 或配置向导填写"}))
+                self._record_round(user_text)
+                return
+            try:
+                llm = LLMClient(self._s, profile=profile)
+            except Exception as e:  # noqa: BLE001
+                self._cur_error = f"LLM: {type(e).__name__}: {e}"[:500]
+                self._bus.emit(Event(ev.EVT_ERROR, {"message": self._cur_error}))
+                self._record_round(user_text)
+                return
+        # 1) 意图分流 / 手动路由：操作电脑界面 → 电脑操控；动手 / 需工具 → opencode；闲聊 → LLM 直接回答
+        if route_pref == "chat":
+            verdict = ROUTE_CHAT
+            self._cur_route = "chat"
+        elif route_pref == "opencode":
+            verdict = ROUTE_AGENT
+            self._cur_route = "opencode"
+        elif route_pref == "computer":
+            verdict = ROUTE_COMPUTER
+            self._cur_route = "computer"
+        else:
+            verdict = await classify_route(user_text, llm)
+            self._cur_route = {
+                ROUTE_CHAT: "auto_chat",
+                ROUTE_AGENT: "auto_agent",
+                ROUTE_COMPUTER: "auto_computer",
+            }.get(verdict, "auto_chat")
+        if verdict == ROUTE_COMPUTER:
+            await self._run_skydive(user_text)
             return
-        llm = LLMClient(self._s)
-        # 1) 意图分流：动手干活 / 需要实时信息或工具 → opencode；闲聊 → LLM 直接回答
-        want_action = (await classify_route(user_text, llm)) == ROUTE_AGENT
-        if want_action:
+        if verdict == ROUTE_AGENT:
             await self._run_opencode(user_text)
             return
 
@@ -521,9 +654,15 @@ class AgentRuntime:
         def _on_delta(e: Event) -> None:
             self._cur_assistant.append(e.get("delta", ""))
 
+        def _on_error(e: Event) -> None:
+            msg = str(e.get("message", "")).strip()
+            if msg:
+                self._cur_error = msg[:500]
+
         self._bus.on(ev.EVT_TOOL_CALL, _on_tool_call)
         self._bus.on(ev.EVT_TOOL_RESULT, _on_tool_result)
         self._bus.on(ev.EVT_ASSISTANT_DELTA, _on_delta)
+        self._bus.on(ev.EVT_ERROR, _on_error)
 
     def _register_permission(self, request_id: str, message: str) -> None:
         """runner 弹确认卡片前登记：记下当前请求，等 HUD 按钮或语音回答。
@@ -533,15 +672,316 @@ class AgentRuntime:
         self._current_permission_id = request_id
 
     async def _run_opencode(self, user_text: str) -> None:
-        runner = self._get_opencode_runner()
+        from ..chat_prefs import default_workspace
+
+        workspace = (self._prefs.get("workspace") or "").strip() or default_workspace(self._s)
+        model_ref = (self._prefs.get("agent_model") or "").strip()
         try:
-            await runner.run(user_text)
+            runner = self._get_opencode_runner()
+            sessions = self._opencode_sessions
+            default_ws = str((self._s.get("opencode") or {}).get("workdir") or "").strip()
+            # 工作区变更：已有 opencode 会话位于其它目录 → 不复用，下一条任务新建会话
+            if self._resume_session_id and workspace:
+                cur_ws = self._session_workspace or default_ws
+                if cur_ws and cur_ws != workspace:
+                    try:
+                        if sessions is not None:
+                            sessions.forget()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._resume_session_id = ""
+                    self._session_id = ""
+                    self._session_workspace = ""
+            if sessions is not None and hasattr(sessions, "set_workdir"):
+                try:
+                    sessions.set_workdir(workspace)
+                except Exception:  # noqa: BLE001
+                    pass
+            if self._resume_session_id:
+                self._sync_opencode_session(self._resume_session_id)
+            if model_ref:
+                await runner.run(user_text, model=model_ref)
+            else:
+                await runner.run(user_text)
+            self._session_workspace = workspace
         except Exception as e:  # noqa: BLE001
-            self._bus.emit(Event(ev.EVT_ERROR, {"message": f"opencode 不可用或执行失败：{type(e).__name__}: {e}"}))
+            msg = f"opencode 不可用或执行失败：{type(e).__name__}: {e}"
+            self._cur_error = msg[:500]
+            self._bus.emit(Event(ev.EVT_ERROR, {"message": msg}))
             self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_ERROR}))
         finally:
             self._session_id = getattr(self._opencode_sessions, "session_id", "") or ""
+            if self._session_id:
+                self._resume_session_id = self._session_id
             self._record_round(user_text)
+
+    # ── 电脑操控：dsh-skydive sidecar ────────────────────────────
+    def _get_skydive_sidecar(self):
+        if self._skydive_sidecar is None:
+            from ..computer.sidecar import SkydiveSidecar
+
+            self._skydive_sidecar = SkydiveSidecar(self._s)
+        return self._skydive_sidecar
+
+    def close(self) -> None:
+        """释放资源：中断当前任务并关闭常驻的电脑操控 sidecar（应用退出 / 重建运行时前调用）。"""
+        try:
+            self.cancel()
+        except Exception:
+            pass
+        sc, self._skydive_sidecar = self._skydive_sidecar, None
+        self._skydive_client = None
+        self._skydive_approval = None
+        if sc is not None:
+            try:
+                sc.stop()
+            except Exception:
+                pass
+
+    async def _run_skydive(self, user_text: str) -> None:
+        """电脑操控任务：把目标交给 dsh-skydive sidecar，事件经 EventBus 驱动 HUD / 播报 / 历史。"""
+        from ..computer.sidecar import SkydiveClient
+
+        sidecar = self._get_skydive_sidecar()
+        loop = asyncio.get_running_loop()
+        try:
+            await loop.run_in_executor(None, sidecar.ensure_started)
+        except Exception as e:  # noqa: BLE001
+            msg = f"电脑操控不可用：{e}"
+            self._cur_error = msg[:500]
+            self._bus.emit(Event(ev.EVT_ERROR, {"message": msg}))
+            self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_ERROR}))
+            self._record_round(user_text)
+            return
+
+        final_text, err_text = "", ""
+        try:
+            async with SkydiveClient(sidecar) as cli:
+                self._skydive_client = cli
+                final_text, err_text = await self._drive_skydive(cli, user_text)
+        except Exception as e:  # noqa: BLE001
+            err_text = f"电脑操控失败：{type(e).__name__}: {e}"
+            self._cur_error = err_text[:500]
+            self._bus.emit(Event(ev.EVT_ERROR, {"message": err_text}))
+            self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_ERROR}))
+        finally:
+            self._skydive_client = None
+            self._skydive_approval = None
+            self._current_permission_id = None
+
+        if err_text:
+            self._cur_error = err_text[:500]
+        if final_text:
+            self._cur_assistant = [final_text]
+            self._bus.emit(Event(ev.EVT_ASSISTANT_DONE, {"text": final_text}))
+        self._record_round(user_text)
+        self._bus.emit(Event(ev.EVT_DONE, {}))
+        self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_ERROR if err_text else ev.STATE_DONE}))
+
+    async def _drive_skydive(self, cli, goal: str) -> tuple[str, str]:
+        """跑一轮电脑操控：订阅 SSE → POST /run → 等终态事件，过程中把事件翻译成 EVT_*。
+
+        返回 ``(最终回复文本, 错误文本)``。
+        """
+        loop = asyncio.get_running_loop()
+        cfg = self._s.get("skydive") or {}
+        task_timeout = float(cfg.get("task_timeout_s", 900) or 900)
+        approval_timeout = float(cfg.get("approval_timeout_s", 120) or 120)
+
+        state: dict = {
+            "run_id": "",
+            "status": "",
+            "summary": "",
+            "error": "",
+            "says": [],
+            "connected": asyncio.Event(),
+            "finished": asyncio.Event(),
+        }
+        approval_task: list[asyncio.Task | None] = [None]
+
+        def _emit_tool(text: str, ok: bool = True) -> None:
+            tid = f"sd-{len(self._cur_tools)}"
+            self._bus.emit(Event(ev.EVT_TOOL_CALL, {"id": tid, "text": text}))
+            self._bus.emit(Event(ev.EVT_TOOL_RESULT, {"id": tid, "text": text, "ok": bool(ok)}))
+
+        def _on_approval(approval: dict) -> None:
+            aid = str(approval.get("id") or "approval")
+            label = str(approval.get("label") or "高危操作").strip() or "高危操作"
+            action_text = str(approval.get("actionText") or "").strip()
+            reason = str(approval.get("reason") or "").strip()
+            fg = str(approval.get("foreground") or "").strip()
+            msg = f"{label}：{action_text}" if action_text else label
+            extra = "，".join(x for x in (reason, f"窗口: {fg}" if fg else "") if x)
+            if extra:
+                msg = f"{msg}（{extra}）"
+            q: asyncio.Queue[str] = asyncio.Queue()
+            self._skydive_approval = {"id": aid, "queue": q, "loop": loop}
+            self._current_permission_id = aid
+            self._bus.emit(Event(ev.EVT_CONFIRM, {"id": aid, "message": msg}))
+            _emit_tool(f"等待确认：{msg}", True)
+
+            async def _decide() -> None:
+                try:
+                    decision = await asyncio.wait_for(q.get(), timeout=approval_timeout)
+                except asyncio.TimeoutError:
+                    decision = "abort"
+                if decision not in ("approve", "skip", "abort"):
+                    decision = "abort"
+                try:
+                    await cli.approve(decision)
+                except Exception as e:  # noqa: BLE001
+                    self._bus.emit(Event(ev.EVT_ERROR, {"message": f"审批答复失败：{type(e).__name__}: {e}"}))
+                finally:
+                    if self._current_permission_id == aid:
+                        self._current_permission_id = None
+                    self._skydive_approval = None
+                    self._bus.emit(Event(ev.EVT_CONFIRM_RESULT, {"id": aid, "decision": decision}))
+
+            approval_task[0] = asyncio.create_task(_decide())
+
+        def _handle_log(data: dict) -> None:
+            kind = str(data.get("kind") or "")
+            if kind == "act":
+                text = str(data.get("action") or "").strip() or "执行动作"
+                step = data.get("step")
+                _emit_tool(f"第{step}步 {text}" if step else text, True)
+            elif kind == "batch_held":
+                action = str(data.get("action") or "").strip() or "动作"
+                _emit_tool(f"跳过：{action}（{data.get('error') or '未执行'}）", False)
+            elif kind == "plan_built":
+                items = data.get("plan")
+                if isinstance(items, list) and items:
+                    _emit_tool("规划：" + " → ".join(str(x) for x in items[:6]), True)
+            elif kind == "milestone_done":
+                item = str(data.get("item") or "").strip()
+                if item:
+                    _emit_tool(f"完成阶段：{item}", True)
+            elif kind == "reflect_audit":
+                note = str(data.get("reason") or "").strip()
+                if data.get("completed") is False:
+                    _emit_tool(f"完工自审未通过：{note or '需要补做'}", False)
+                else:
+                    _emit_tool("完工自审通过" + (f"：{note}" if note else ""), True)
+            elif kind == "stuck_abort":
+                _emit_tool(f"连续 {data.get('stuckSteps', '?')} 步无进展，任务中止", False)
+            elif kind == "error":
+                state["error"] = str(data.get("error") or "执行失败").strip()
+            elif kind == "done":
+                summary = str(data.get("summary") or "").strip()
+                if summary:
+                    state["summary"] = summary
+
+        async def _handle_state(data: dict) -> None:
+            status = str(data.get("status") or "")
+            run_id = str(data.get("runId") or "")
+            if state["run_id"] and run_id and run_id != state["run_id"]:
+                return
+            summary = str(data.get("summary") or "").strip()
+            if summary:
+                state["summary"] = summary
+            if status == "running":
+                self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_ACTING}))
+            elif status == "paused_takeover":
+                _emit_tool("检测到人工接管鼠标，已暂停并停止任务", False)
+                try:
+                    await cli.stop("manual_takeover")
+                except Exception:
+                    pass
+                state["status"] = "stopped"
+                state["summary"] = "检测到人工接管鼠标，电脑操控任务已停止。"
+                state["finished"].set()
+            elif status in ("completed", "failed", "stopped", "preempted"):
+                state["status"] = status
+                if status == "failed" and summary:
+                    state["error"] = state["error"] or summary
+                state["finished"].set()
+
+        async def _consume() -> None:
+            try:
+                async for evt in cli.events():
+                    etype = str(evt.get("type") or "")
+                    data = evt.get("data") or {}
+                    if not isinstance(data, dict):
+                        data = {}
+                    if etype == "snapshot":
+                        state["connected"].set()
+                    elif etype == "log":
+                        _handle_log(data)
+                    elif etype == "say":
+                        text = str(data.get("text") or "").strip()
+                        if text:
+                            state["says"].append(text)
+                            delta = text if text.endswith(("。", "！", "？", ".", "!", "?")) else text + "。"
+                            self._bus.emit(Event(ev.EVT_ASSISTANT_DELTA, {"delta": delta}))
+                            try:
+                                asyncio.get_running_loop().create_task(self._speak(text))
+                            except Exception:
+                                pass
+                    elif etype == "approval":
+                        _on_approval(data)
+                    elif etype == "state":
+                        await _handle_state(data)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                if not state["finished"].is_set():
+                    state["error"] = state["error"] or f"事件流中断：{type(e).__name__}: {e}"
+                    state["finished"].set()
+
+        consumer = asyncio.create_task(_consume())
+        try:
+            try:
+                await asyncio.wait_for(state["connected"].wait(), timeout=8.0)
+            except asyncio.TimeoutError:
+                return "", "电脑操控事件流连接超时"
+            try:
+                run = await cli.run(goal)
+                state["run_id"] = str(run.get("runId") or "")
+            except Exception as e:  # noqa: BLE001
+                return "", f"启动电脑操控任务失败：{e}"
+            try:
+                await asyncio.wait_for(state["finished"].wait(), timeout=task_timeout)
+            except asyncio.TimeoutError:
+                state["error"] = state["error"] or f"电脑操控任务超时（超过 {int(task_timeout)} 秒），已停止"
+                state["status"] = "failed"
+                try:
+                    await cli.stop("timeout")
+                except Exception:
+                    pass
+        finally:
+            if not consumer.done():
+                consumer.cancel()
+            try:
+                await asyncio.gather(consumer, return_exceptions=True)
+            except Exception:
+                pass
+            pending = approval_task[0]
+            if pending is not None and not pending.done():
+                pending.cancel()
+                try:
+                    await asyncio.gather(pending, return_exceptions=True)
+                except Exception:
+                    pass
+
+        status = state["status"]
+        err = state["error"]
+        says = state["says"]
+        summary = state["summary"] or (says[-1] if says else "")
+        if status == "completed" and not err:
+            final = summary or "电脑操控任务已完成。"
+        elif status in ("stopped", "preempted"):
+            final = "电脑操控任务已停止。"
+        else:
+            err = err or "电脑操控执行失败"
+            final = summary or ""
+        if final and not self._cancel.is_set() and (not says or says[-1] != final):
+            try:
+                await self._speak(final)
+            except Exception:
+                pass
+        if err:
+            self._bus.emit(Event(ev.EVT_ERROR, {"message": err}))
+        return final, err
 
     # ── 改派：把已落库的一轮对话交给 opencode 重做 ───────────────
     def reassign_to_agent(self, thread_id: str, ts: float) -> dict:

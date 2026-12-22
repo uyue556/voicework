@@ -13,6 +13,7 @@ from voicework.history import HistoryStore
 from voicework.opencode.intent import (
     ROUTE_AGENT,
     ROUTE_CHAT,
+    ROUTE_COMPUTER,
     ROUTE_UNCERTAIN,
     classify_route,
     route,
@@ -43,10 +44,22 @@ from voicework.settings import Settings
         # 拿不准 → uncertain（交给 LLM 分类）
         ("这个东西挺好", ROUTE_UNCERTAIN),
         ("推荐一部电影", ROUTE_UNCERTAIN),
+        # 直接操作电脑界面 → computer（dsh-skydive）
+        ("帮我点击屏幕上的保存按钮", ROUTE_COMPUTER),
+        ("在浏览器里打开设置页面", ROUTE_COMPUTER),
+        ("把输入框里的内容清空并填上 hello", ROUTE_COMPUTER),
+        ("拖拽这个文件到桌面上", ROUTE_COMPUTER),
+        ("打开当前窗口的下拉框选第二项", ROUTE_COMPUTER),
     ],
 )
 def test_route_rules(text, expected):
     assert route(text) == expected
+
+
+def test_classify_route_can_return_computer():
+    assert asyncio.run(classify_route("推荐一部电影", _FakeLLM("C"))) == ROUTE_COMPUTER
+    assert asyncio.run(classify_route("推荐一部电影", _FakeLLM("B"))) == ROUTE_AGENT
+    assert asyncio.run(classify_route("推荐一部电影", _FakeLLM("A"))) == ROUTE_CHAT
 
 
 class _FakeLLM:
@@ -176,3 +189,22 @@ def test_reply_uncertain_question_uses_llm_classifier(tmp_path, patched_llm):
     # LLM 分类回 A → 闲聊
     assert runner.prompts == []
     assert patched_llm["chat_calls"] == 1
+
+
+def test_reply_routes_computer_goal_to_skydive(tmp_path, patched_llm):
+    bus = EventBus()
+    rt, store = _make_runtime(tmp_path, bus)
+    runner = _FakeRunner(bus)
+    rt._opencode_runner = runner
+    rt._opencode_sessions = _FakeSessions()
+    calls: list[str] = []
+
+    async def fake_skydive(text: str) -> None:
+        calls.append(text)
+
+    rt._run_skydive = fake_skydive  # type: ignore[method-assign]
+    asyncio.run(rt._reply("帮我点击屏幕上的保存按钮"))
+
+    assert calls == ["帮我点击屏幕上的保存按钮"]
+    assert runner.prompts == []
+    assert patched_llm["chat_calls"] == 0

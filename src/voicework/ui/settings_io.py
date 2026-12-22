@@ -31,8 +31,6 @@ EDITABLE_PATHS = [
     "tts.base_url",
     "tts.model",
     "tts.voice",
-    "vlm.base_url",
-    "vlm.model",
     "tts.enabled",
     "opencode.base_url",
     "opencode.workdir",
@@ -45,12 +43,11 @@ EDITABLE_PATHS = [
 # 设置页暴露的密钥键（.env）
 SECRET_KEYS = [
     "VOLC_ASR_API_KEY",
-    "DASHSCOPE_API_KEY",
     "DEEPSEEK_API_KEY",
     "MIMO_API_KEY",
 ]
 
-# 四类模型服务：预设默认值 + env 映射 + yaml provider 同步
+# 三类模型服务：预设默认值 + env 映射 + yaml provider 同步
 MODEL_SERVICES: list[dict[str, Any]] = [
     {
         "id": "asr",
@@ -106,24 +103,6 @@ MODEL_SERVICES: list[dict[str, Any]] = [
         "provider_preset": "deepseek",
         "provider_custom": "custom",
     },
-    {
-        "id": "vlm",
-        "title": "VLM 视觉模型",
-        "preset": "阿里云百炼 Qwen3-VL · OpenAI 兼容",
-        "protocol": "自定义需兼容 OpenAI Vision 接口",
-        "api_key_env": "DASHSCOPE_API_KEY",
-        "conn": [
-            {"key": "base_url", "label": "Base URL", "env": "DASHSCOPE_BASE_URL", "path": "vlm.base_url"},
-            {"key": "model", "label": "模型名", "env": "VLM_MODEL", "path": "vlm.model"},
-        ],
-        "defaults": {
-            "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "model": "qwen3-vl-plus",
-        },
-        "yaml_provider": "vlm.provider",
-        "provider_preset": "dashscope",
-        "provider_custom": "custom",
-    },
 ]
 
 # path -> 环境变量 / 预设默认值（设置页模型字段用）
@@ -143,7 +122,7 @@ def model_service(service_id: str) -> dict[str, Any]:
 
 
 def load_model_config(env: dict[str, str] | None = None, env_file: str | Path | None = None) -> dict[str, dict[str, str]]:
-    """读取四类模型服务的当前有效配置；缺失的连接项回退预设默认值。"""
+    """读取三类模型服务的当前有效配置；缺失的连接项回退预设默认值。"""
     vals = load_env_values(env_file) if env is None else env
     out: dict[str, dict[str, str]] = {}
     for svc in MODEL_SERVICES:
@@ -166,7 +145,7 @@ def service_is_custom(service_id: str, values: dict[str, str]) -> bool:
 
 def save_model_config(cfg: dict[str, dict[str, str]], env_file: str | Path | None = None,
                       settings_file: str | Path | None = None) -> None:
-    """把四类服务配置写入 .env，并按预设/自定义同步 yaml 的 provider 字段。"""
+    """把三类服务配置写入 .env，并按预设/自定义同步 yaml 的 provider 字段。"""
     env_updates: dict[str, str] = {}
     normalized: dict[str, dict[str, str]] = {}
     for svc in MODEL_SERVICES:

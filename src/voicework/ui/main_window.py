@@ -1,14 +1,20 @@
-"""主窗口（方向 F「几何声场」）：顶部报头 + 对话 / Agent / 设置 / 关于四页。
+"""主窗口（Codex 风格）：左侧栏 + 顶栏 + 页面栈 + 可收起右侧面板。
 
-视觉：米纸底 #EDE7DA + 墨黑 #1A1816 + 朱红 #B02A12 + 芥黄 #E5A81E + 钢蓝 #2E5C7A；
-方角、1px 墨线、无卡片阴影；Noto Serif SC 粗宋标题 / Noto Sans SC 正文 / Cascadia Mono 读数。
+骨架：
+  ┌──────────┬──────────────────────────────────────────────┐
+  │ Sidebar  │ TopBar：标题 / 副标题       主题 · 面板 · 窗口键 │
+  │ 264px    ├──────────────────────────────┬───────────────┤
+  │ 导航      │ QStackedWidget               │ Inspector     │
+  │ 最近对话  │ 工作台 / 对话 / 设置 / …      │ 环境 / 最近    │
+  │ 环境状态  │                              │ 344px（可收起）│
+  └──────────┴──────────────────────────────┴───────────────┘
 
 对外接口（app.py 依赖）保持不变：
-  MainWindow(history=None)；_chat.submitted；show_page()；set_status()；
-  set_close_to_tray()；append_live()；refresh_agents()；closeEvent。
-新增：
-  listenRequested / stopRequested 信号（对话页「开始聆听」与麦克风钮）；
-  set_device_state(state, detail)（HUD 状态同步到几何装置与状态栏）。
+  MainWindow(history=None, workbench=(store, orch) [, active_thread, page])；
+  _chat.submitted；show_page()；set_status()；set_close_to_tray()；append_live()；
+  refresh_agents()；closeEvent；以及 listenRequested / stopRequested / settingsSaved /
+  conversationSelected / newConversationRequested / conversationRetractRequested /
+  conversationReassignRequested / hiddenToTray 信号。
 """
 from __future__ import annotations
 
@@ -16,9 +22,8 @@ import datetime
 from typing import Any
 
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QAbstractScrollArea,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -33,8 +38,10 @@ from ..settings import DATA_DIR
 from . import settings_io as sio
 from . import theme as T
 from .chat_page import ChatPage
-from .f_widgets import BrandButton, GeomMark, NavButton, StatChip
+from .f_widgets import IconButton
+from .inspector import Inspector
 from .pages import AboutPage, AgentsPage, SettingsPage
+from .sidebar import Sidebar
 from .title_bar import WindowControls, hit_test_frameless, install_drag
 from .workbench_page import WorkbenchPage
 
@@ -44,7 +51,7 @@ _WEEKDAYS = ("一", "二", "三", "四", "五", "六", "日")
 
 def _today_text() -> str:
     d = datetime.date.today()
-    return f"{d.month} 月 {d.day} 日 / 星期{_WEEKDAYS[d.weekday()]}"
+    return f"{d.month} 月 {d.day} 日 · 星期{_WEEKDAYS[d.weekday()]}"
 
 
 class MainWindow(QMainWindow):
@@ -55,102 +62,85 @@ class MainWindow(QMainWindow):
     newConversationRequested = Signal()
     conversationRetractRequested = Signal(str, float)
     conversationReassignRequested = Signal(str, float)
+    conversationPrefsChanged = Signal(dict)
+    conversationPrefsMenuOpening = Signal(str)
+    modelsManageRequested = Signal()
+    hiddenToTray = Signal()
 
-    def __init__(self, history: HistoryStore | None = None, parent=None, workbench=None):
+    def __init__(self, history: HistoryStore | None = None, parent=None, workbench=None,
+                 active_thread: str | None = None, page: str = "workbench",
+                 insp_open: bool = True):
         super().__init__(parent)
         self.setWindowTitle("voice&work")
         self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
-        self.setMinimumSize(1160, 760)
+        self.setMinimumSize(1160, 720)
+        self.resize(1380, 880)
         self._frameless_resizable = True
-        self.setStyleSheet(self._qss())
+        # 基础 QSS 只在构造时套用一次；动态配色由各控件自身的主题绑定负责，
+        # 避免换肤时对整窗（数百控件）重新解析父级样式表（那一趟要 100ms+）。
+        self.setStyleSheet(T.base_qss() + f" QMainWindow {{ background: {T.BG}; }}")
+        self.setAutoFillBackground(True)
 
         self._history = history or HistoryStore(DATA_DIR / "history.jsonl")
         self._close_to_tray = True
-        self._nav_buttons: dict[str, NavButton] = {}
+        self._insp_open = bool(insp_open)
+        self._st: dict[str, tuple[str, str]] = {}
 
-        # ══ 报头 ══
-        masthead = QFrame()
-        masthead.setObjectName("Masthead")
-        masthead.setFixedHeight(58)
-        masthead.setStyleSheet(
-            f"QFrame#Masthead {{ background: {T.PAPER}; border: none; border-bottom: 1px solid {T.INK}; }}"
-        )
-        ml = QHBoxLayout(masthead)
-        ml.setContentsMargins(28, 0, 12, 0)
-        ml.setSpacing(16)
-        ml.setAlignment(Qt.AlignVCenter)
+        # ══ 左侧栏 ══
+        self._sidebar = Sidebar(self._history)
+        self._sidebar.newChatRequested.connect(self._on_new_chat)
+        self._sidebar.pageRequested.connect(self.show_page)
+        self._sidebar.conversationSelected.connect(self._open_conversation)
+        self._sidebar.historyEdited.connect(self._on_sidebar_history_edited)
 
-        brand = BrandButton()
-        brand.setFixedWidth(196)
-        bl = QHBoxLayout(brand)
-        bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(10)
-        bl.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
-        bl.addWidget(GeomMark(24), 0, Qt.AlignVCenter)
-        bl.addWidget(self._text("voice&work", 18, 900, T.SERIF_BLACK, T.INK), 0, Qt.AlignVCenter)
-        ver = self._text(APP_VERSION, 12, 400, T.MONO, T.MUTED)
-        ver.setContentsMargins(0, 5, 0, 0)
-        bl.addWidget(ver, 0, Qt.AlignVCenter)
-        brand.clicked.connect(lambda: self.show_page("chat"))
-        ml.addWidget(brand, 0, Qt.AlignVCenter)
+        # ══ 顶栏 ══
+        topbar = QFrame()
+        topbar.setObjectName("TopBar")
+        topbar.setFixedHeight(52)
+        T.style(topbar, lambda w: f"QFrame#TopBar {{ background: {T.BG}; border: none; border-bottom: 1px solid {T.LINE}; }}")
+        tl = QHBoxLayout(topbar)
+        tl.setContentsMargins(22, 0, 8, 0)
+        tl.setSpacing(8)
+        self._tb_title = QLabel("voicework")
+        self._tb_title.setFont(T.qfont(14, 600, T.SANS))
+        T.style(self._tb_title, lambda w: f"color: {T.TEXT}; background: transparent; border: none;")
+        tl.addWidget(self._tb_title, 0, Qt.AlignVCenter)
+        self._tb_sub = QLabel("")
+        self._tb_sub.setFont(T.qfont(12.5, 400, T.SANS))
+        T.style(self._tb_sub, lambda w: f"color: {T.TEXT_3}; background: transparent; border: none;")
+        tl.addWidget(self._tb_sub, 0, Qt.AlignVCenter)
+        tl.addStretch(1)
 
-        date_lb = self._text(_today_text(), 12, 400, T.SANS, T.MUTED)
-        date_lb.setStyleSheet(
-            f"color: {T.MUTED}; background: transparent; border-left: 1px solid {T.LINE}; padding-left: 18px;"
-        )
-        self._date_lb = date_lb
-        ml.addWidget(date_lb, 0, Qt.AlignVCenter)
-
-        nav_wrap = QWidget()
-        nl = QHBoxLayout(nav_wrap)
-        nl.setContentsMargins(0, 0, 0, 0)
-        nl.setSpacing(2)
-        for key, text in (("workbench", "工作台"), ("chat", "对话"), ("agents", "Agent"), ("settings", "设置"), ("about", "关于")):
-            b = NavButton(text)
-            b.clicked.connect(lambda _=False, k=key: self.show_page(k))
-            nl.addWidget(b)
-            self._nav_buttons[key] = b
-        ml.addWidget(nav_wrap, 0, Qt.AlignBottom)
-        ml.addStretch(1)
-
-        stats = QWidget()
-        sl = QHBoxLayout(stats)
-        sl.setContentsMargins(0, 0, 0, 0)
-        sl.setSpacing(12)
-        sl.setAlignment(Qt.AlignVCenter)
-        self._chip_opencode = StatChip("opencode 等待探测")
-        self._chip_hotkey = StatChip("热键 等待探测")
-        self._chip_models = StatChip("模型 等待探测")
-        for c in (self._chip_opencode, self._chip_hotkey, self._chip_models):
-            c.set_stat("off", c._text)
-            sl.addWidget(c, 0, Qt.AlignVCenter)
-        ml.addWidget(stats, 0, Qt.AlignVCenter)
-
-        # 自绘窗口控制（去原生标题栏后融入报头右侧）
-        sep = QFrame()
-        sep.setFixedSize(1, 22)
-        sep.setStyleSheet(f"background: {T.LINE}; border: none;")
-        ml.addSpacing(4)
-        ml.addWidget(sep, 0, Qt.AlignVCenter)
-        ml.addSpacing(2)
+        self._theme_btn = IconButton("moon", tip="切换浅色 / 深色主题")
+        T.bind(self._theme_btn, lambda w: w.set_icon("moon" if T.current_mode() == "light" else "sun"))
+        self._theme_btn.clicked.connect(self._toggle_theme)
+        tl.addWidget(self._theme_btn, 0, Qt.AlignVCenter)
+        self._insp_btn = IconButton("panel", tip="显示 / 隐藏右侧面板", checkable=True)
+        self._insp_btn.setChecked(self._insp_open)
+        self._insp_btn.clicked.connect(self._toggle_inspector_btn)
+        tl.addWidget(self._insp_btn, 0, Qt.AlignVCenter)
         self._controls = WindowControls()
         self._controls.minimizeClicked.connect(self.showMinimized)
         self._controls.maximizeClicked.connect(self.toggle_maximize)
         self._controls.closeClicked.connect(self.close)
-        ml.addWidget(self._controls, 0, Qt.AlignVCenter)
-        install_drag(self, masthead, double_click_maximize=True)
+        tl.addWidget(self._controls, 0, Qt.AlignVCenter)
 
-        # ══ 页面 ══
+        # ══ 页面栈 ══
         self._stack = QStackedWidget()
+        T.bg(self._stack, "BG")
         wb_store, wb_orch = workbench if workbench else (None, None)
         self._workbench_page = WorkbenchPage(wb_store, wb_orch)
+        self._workbench_page.listenRequested.connect(self.listenRequested.emit)
+        self._workbench_page.stopRequested.connect(self.stopRequested.emit)
         self._chat = ChatPage(self._history)
         self._chat.listenRequested.connect(self.listenRequested.emit)
         self._chat.stopRequested.connect(self.stopRequested.emit)
-        self._chat.conversationSelected.connect(self.conversationSelected.emit)
-        self._chat.newConversationRequested.connect(self.newConversationRequested.emit)
         self._chat.retractRequested.connect(self.conversationRetractRequested.emit)
         self._chat.reassignRequested.connect(self.conversationReassignRequested.emit)
+        self._chat.prefsChanged.connect(self.conversationPrefsChanged.emit)
+        self._chat.prefsMenuOpening.connect(self.conversationPrefsMenuOpening.emit)
+        self._chat.modelsManageRequested.connect(self.modelsManageRequested.emit)
+        self._chat.titleChanged.connect(self._on_chat_title)
         self._agents_page = AgentsPage(on_reprobe=self.refresh_agents)
         self._settings_page = SettingsPage(on_saved=self._on_settings_saved)
         self._settings_page.wizardRequested.connect(self._open_model_setup)
@@ -161,64 +151,158 @@ class MainWindow(QMainWindow):
         self._stack.addWidget(self._settings_page)
         self._stack.addWidget(self._about)
 
+        # ══ 右侧面板 ══
+        self._inspector = Inspector(self._history)
+        self._inspector.conversationSelected.connect(self._open_conversation)
+        self._inspector.closeRequested.connect(lambda: self._set_inspector_open(False))
+
+        workspace = QWidget()
+        workspace.setStyleSheet("background: transparent;")
+        wl = QHBoxLayout(workspace)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.setSpacing(0)
+        wl.addWidget(self._stack, 1)
+        wl.addWidget(self._inspector, 0)
+
+        right = QWidget()
+        right.setStyleSheet("background: transparent;")
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(0)
+        rl.addWidget(topbar, 0)
+        rl.addWidget(workspace, 1)
+
         central = QWidget()
         central.setObjectName("CentralBody")
-        central.setStyleSheet(f"QWidget#CentralBody {{ background: {T.PAPER}; border: 1px solid {T.INK}; }}")
-        cl = QVBoxLayout(central)
+        T.bg(central, "BG")
+        cl = QHBoxLayout(central)
         cl.setContentsMargins(0, 0, 0, 0)
         cl.setSpacing(0)
-        cl.addWidget(masthead)
-        cl.addWidget(self._stack, 1)
+        cl.addWidget(self._sidebar, 0)
+        cl.addWidget(right, 1)
         self.setCentralWidget(central)
 
-        self.show_page("workbench")
-        self._apply_backgrounds()
+        install_drag(self, topbar, self._sidebar.brand_area, double_click_maximize=True)
 
-    # ── 小工具 ──────────────────────────────────────────────────
-    @staticmethod
-    def _text(text: str, px: int, weight: int, family: str, color: str) -> QLabel:
-        lb = QLabel(text)
-        lb.setFont(T.qfont(px, weight, family))
-        lb.setStyleSheet(f"color: {color}; background: transparent;")
-        return lb
+        # 初始会话 / 页面
+        if active_thread:
+            self._chat.open_conversation(active_thread)
+            self._sidebar.set_active_conversation(active_thread)
+        self.show_page(page)
 
-    def _qss(self) -> str:
-        return f"""
-        QMainWindow {{ background: {T.PAPER}; }}
-        QWidget {{ font-family: '{T.SANS}'; color: {T.INK}; }}
-        QToolTip {{ background: {T.INK}; color: {T.PAPER}; border: none; padding: 4px 8px; font-size: 12px; }}
-        QStackedWidget {{ background: {T.PAPER}; }}
-        """
+    # ── 顶栏 ────────────────────────────────────────────────────
+    def _set_topbar(self, title: str, sub: str = "") -> None:
+        self._tb_title.setText(title)
+        self._tb_sub.setText(f"· {sub}" if sub else "")
 
-    def _apply_backgrounds(self) -> None:
-        bg = QColor(T.PAPER)
-        for page in (self._workbench_page, self._chat, self._agents_page, self._settings_page, self._about):
-            page.setAutoFillBackground(True)
-            pal = page.palette()
-            pal.setColor(QPalette.Window, bg)
-            pal.setColor(QPalette.Base, bg)
-            page.setPalette(pal)
-            for sa in page.findChildren(QAbstractScrollArea):
-                sa.viewport().setAutoFillBackground(True)
-                vp = sa.viewport().palette()
-                vp.setColor(QPalette.Window, bg)
-                vp.setColor(QPalette.Base, bg)
-                sa.viewport().setPalette(vp)
+    def _on_chat_title(self, title: str, sub: str) -> None:
+        if self._stack.currentWidget() is self._chat:
+            self._set_topbar(title, sub)
 
-    # ── 导航 ────────────────────────────────────────────────────
+    def _toggle_theme(self) -> None:
+        new_mode = "dark" if T.current_mode() == "light" else "light"
+        try:
+            data = sio.load_yaml_raw()
+            sio.set_path(data, "ui.theme", new_mode)
+            sio.save_yaml_raw(data)
+        except Exception:  # noqa: BLE001
+            pass
+        self._on_settings_saved()
+
+    # ── 原地换肤 ────────────────────────────────────────────────
+    def apply_theme(self) -> None:
+        """按当前主题原地重算全部已登记样式并刷新自绘控件（不重建窗口）。"""
+        T.retheme()
+        self._theme_btn.set_icon("moon" if T.current_mode() == "light" else "sun")
+        self._style_scrollbars()
+        try:
+            from PySide6.QtWidgets import QToolTip
+
+            pal = QToolTip.palette()
+            pal.setColor(pal.Color.Text, QColor(T.BG))
+            pal.setColor(pal.Color.Window, QColor(T.TEXT))
+            QToolTip.setPalette(pal)
+        except Exception:  # noqa: BLE001
+            pass
+        for w in self.findChildren(QWidget):
+            w.update()
+        self.update()
+
+    def _style_scrollbars(self) -> None:
+        """滚动条单独着色：直接设在滚动条上，避免动整窗样式表触发全局重刷。"""
+        from PySide6.QtWidgets import QScrollBar
+
+        qss = T.scrollbar_qss()
+        for sb in self.findChildren(QScrollBar):
+            sb.setStyleSheet(qss)
+
+    # ── 右侧面板 ────────────────────────────────────────────────
+    def _inspector_allowed(self) -> bool:
+        # 右侧检查面板只在对话页出现；工作台自带 Diff / Workers 审阅列
+        return self._stack.currentWidget() is self._chat
+
+    def _sync_inspector(self) -> None:
+        allowed = self._inspector_allowed()
+        self._inspector.setVisible(self._insp_open and allowed)
+        self._insp_btn.setVisible(allowed)
+        self._insp_btn.setChecked(self._insp_open)
+
+    def _toggle_inspector_btn(self) -> None:
+        self._set_inspector_open(not self._insp_open)
+
+    def _set_inspector_open(self, open_: bool) -> None:
+        self._insp_open = bool(open_)
+        self._sync_inspector()
+
+    def _insp_open_state(self) -> bool:
+        return self._insp_open
+
+    # ── 页面导航 ────────────────────────────────────────────────
     def show_page(self, name: str) -> None:
         idx = {"workbench": 0, "chat": 1, "agents": 2, "settings": 3, "about": 4}.get(name, 0)
         self._stack.setCurrentIndex(idx)
-        for k, b in self._nav_buttons.items():
-            b.setChecked(k == name)
+        self._sidebar.set_active_page(name)
+        self._sync_inspector()
         if name == "workbench":
             self._workbench_page.reload()
+            self._set_topbar("工作台", "多 Agent 编排")
         elif name == "chat":
             self._chat.reload()
         elif name == "agents":
             self.refresh_agents()
+            self._set_topbar("Agent 接入", "")
         elif name == "settings":
             self._settings_page.reload()
+            self._set_topbar("设置", "")
+        elif name == "about":
+            self._set_topbar("关于", f"voicework {APP_VERSION}")
+
+    def _on_new_chat(self) -> None:
+        self._chat._active_thread_id = None
+        self._sidebar.set_active_conversation(None)
+        self.show_page("chat")
+        self.newConversationRequested.emit()
+
+    def _open_conversation(self, cid: str) -> None:
+        if not cid:
+            return
+        self._sidebar.set_active_conversation(cid)
+        self._stack.setCurrentWidget(self._chat)
+        self._sidebar.set_active_page("chat")
+        self._sync_inspector()
+        self._chat.open_conversation(cid)
+        self.conversationSelected.emit(cid)
+
+    def _on_sidebar_history_edited(self, msg: str) -> None:
+        kind, _, cid = (msg or "").partition(":")
+        if kind == "delete" and self._chat._active_thread_id == cid:
+            self._chat.reset_after_delete()
+            self._sidebar.set_active_conversation(None)
+            self.show_page("chat")
+            self.newConversationRequested.emit()
+        else:
+            self._chat.reload()
+        self._inspector.refresh()
 
     # ── Agent 页 ────────────────────────────────────────────────
     def refresh_agents(self) -> None:
@@ -230,33 +314,43 @@ class MainWindow(QMainWindow):
             cc = read_ccswitch_status()
             self._agents_page.set_agents(infos, cc)
             self._agent_infos = infos
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
 
     # ── 外部注入 ────────────────────────────────────────────────
     def set_status(self, *, opencode: tuple[str, str] | None = None,
                    hotkey: tuple[str, str] | None = None,
                    models: tuple[str, str] | None = None) -> None:
+        kw: dict[str, tuple[str, str]] = {}
         if opencode:
-            self._chip_opencode.set_stat(opencode[0], f"opencode {opencode[1]}")
+            kw["opencode"] = opencode
         if hotkey:
-            self._chip_hotkey.set_stat(hotkey[0], f"热键 {hotkey[1]}")
+            kw["hotkey"] = hotkey
         if models:
-            self._chip_models.set_stat(models[0], f"模型 {models[1]}")
+            kw["models"] = models
+        if kw:
+            self._sidebar.set_status(**kw)
+            self._inspector.set_status(**kw)
         self._chat.set_status(opencode=opencode, hotkey=hotkey, models=models)
 
     def set_device_state(self, state: str, detail: str = "") -> None:
-        """把语音运行时状态同步到几何装置 / 状态栏 / 电平条。"""
+        """把语音运行时状态同步到对话页与工作台（欢迎页/输入区麦克风与设备状态）。"""
         self._chat.set_device_state(state, detail)
+        self._workbench_page.set_device_state(state, detail)
 
     def set_close_to_tray(self, enabled: bool) -> None:
         self._close_to_tray = bool(enabled)
 
     def append_live(self, entry: dict[str, Any]) -> None:
         self._chat.append_live(entry)
+        self._sidebar.set_active_conversation(self._chat._active_thread_id)
+        self._inspector.refresh()
 
     def _on_settings_saved(self) -> None:
-        self._close_to_tray = bool(sio.get_path(sio.load_yaml_raw(), "ui.close_to_tray", True))
+        try:
+            self._close_to_tray = bool(sio.get_path(sio.load_yaml_raw(), "ui.close_to_tray", True))
+        except Exception:  # noqa: BLE001
+            pass
         self.settingsSaved.emit()
 
     def _open_model_setup(self) -> None:
@@ -282,12 +376,6 @@ class MainWindow(QMainWindow):
             self._controls.set_maximized(self.isMaximized())
         super().changeEvent(event)
 
-    def resizeEvent(self, event) -> None:  # noqa: N802
-        date_lb = getattr(self, "_date_lb", None)
-        if date_lb is not None:
-            date_lb.setVisible(self.width() >= 1240)
-        super().resizeEvent(event)
-
     def nativeEvent(self, eventType, message):  # noqa: N802
         res = hit_test_frameless(self, eventType, message, border=6)
         if res is not None:
@@ -299,6 +387,7 @@ class MainWindow(QMainWindow):
         if self._close_to_tray:
             event.ignore()
             self.hide()
+            self.hiddenToTray.emit()
         else:
             event.accept()
             from PySide6.QtWidgets import QApplication
