@@ -408,6 +408,7 @@ class WorkbenchPage(QWidget):
         self._current_ws_id = ""
         self._current_task_id = ""
         self._listening = False
+        self._send_mode = "send"  # send | stop（输入栏单按钮当前模式）
         self._rows: dict[str, _TaskRow] = {}
         self._pending_perm_id = ""
         self._pending_perm_msg = ""
@@ -420,6 +421,7 @@ class WorkbenchPage(QWidget):
         self.opencodeSynced.connect(self._on_opencode_synced)
         self._build_ui()
         self.reload()
+        self._sync_send_btn()
 
     # ── UI 构建 ──────────────────────────────────────────────────
     def _build_ui(self) -> None:
@@ -576,13 +578,14 @@ class WorkbenchPage(QWidget):
             ),
         )
         self._input.returnPressed.connect(self._on_send)
+        self._input.textChanged.connect(self._sync_send_btn)
         in_row.addWidget(self._input, 1)
-        send_btn = _btn("发送", "primary")
-        send_btn.clicked.connect(self._on_send)
-        in_row.addWidget(send_btn)
-        stop_btn = _btn("停止", "ghost")
-        stop_btn.clicked.connect(self._on_stop)
-        in_row.addWidget(stop_btn)
+        # 发送 / 停止合并为一个主按钮：有文字=发送（新建任务或追加指示），
+        # 空文字且当前任务运行中=停止（取消当前任务），其余情况=发送（禁用）
+        self._send_btn = _btn("发送", "primary")
+        T.style(self._send_btn, lambda w: _btn_qss("ghost" if self._send_mode == "stop" else "primary"))
+        self._send_btn.clicked.connect(self._on_primary_clicked)
+        in_row.addWidget(self._send_btn)
         center_col.addLayout(in_row)
         center_wrap = QWidget()
         center_wrap.setLayout(center_col)
@@ -991,6 +994,7 @@ class WorkbenchPage(QWidget):
         if task is None:
             for b in (self._btn_retry, self._btn_cancel, self._btn_split, self._btn_rmwt, self._btn_delete):
                 b.setEnabled(False)
+            self._sync_send_btn()
             return
         self._btn_retry.setEnabled(task.status in (M.DONE, M.FAILED, M.CANCELLED))
         self._btn_cancel.setEnabled(task.status in (M.QUEUED, M.PREPARING, M.RUNNING, M.NEEDS_INPUT))
@@ -998,6 +1002,7 @@ class WorkbenchPage(QWidget):
         wt = self._store.get_worktree_for_task(task.id) if self._store else None
         self._btn_rmwt.setEnabled(wt is not None)
         self._btn_delete.setEnabled(self._orch is not None and self._store is not None)
+        self._sync_send_btn()
 
     def _append_event_widget(self, kind: str, payload: dict, event_id: int | None = None) -> None:
         """把单个事件追加为 feed 控件；assistant_delta 合并到上一段。"""
@@ -1285,6 +1290,32 @@ class WorkbenchPage(QWidget):
     def _on_stop(self) -> None:
         if self._orch is not None and self._current_task_id:
             self._orch.cancel_task(self._current_task_id)
+
+    def _current_task_active(self) -> bool:
+        if self._store is None or not self._current_task_id:
+            return False
+        task = self._store.get_task(self._current_task_id)
+        return task is not None and task.status in M.ACTIVE_STATUSES
+
+    def _sync_send_btn(self) -> None:
+        """输入栏单按钮状态：有文字→发送；空文字且当前任务活跃→停止；否则发送（禁用）。"""
+        has_text = bool(self._input.text().strip())
+        stop = (not has_text) and self._current_task_active()
+        mode = "stop" if stop else "send"
+        if mode != self._send_mode:
+            self._send_mode = mode
+            T.restyle(self._send_btn)
+        self._send_btn.setText("停止" if stop else "发送")
+        self._send_btn.setEnabled(True if stop else has_text)
+        self._send_btn.setToolTip(
+            "停止当前任务" if stop else ("发送（Enter）" if has_text else "")
+        )
+
+    def _on_primary_clicked(self) -> None:
+        if self._send_mode == "stop":
+            self._on_stop()
+        else:
+            self._on_send()
 
     def _on_retry(self) -> None:
         if self._orch is not None and self._current_task_id:
