@@ -16,6 +16,7 @@
 | `src/voicework/workbench/git_ops.py` | git / worktree 操作（创建、移除、status、diff、stage、commit） |
 | `src/voicework/workbench/review.py` | 审查辅助：行内批注拼反馈、提交说明草稿、任务 diff、本地提交 |
 | `src/voicework/workbench/model_catalog.py` | 模型候选项：opencode 服务、Claude 配置、自定义 CLI 模型列表 |
+| `src/voicework/proc.py` | 统一隐藏窗口子进程启动（Windows `CREATE_NO_WINDOW` + `SW_HIDE`、`.cmd` shim、日志重定向） |
 | `src/voicework/ui/workbench_page.py` | 工作台界面（三栏） |
 | `src/voicework/ui/workbench_bridge.py` | 把调度器回调转成 Qt 信号，投递到主线程刷新界面 |
 | `src/voicework/ui/diff_view.py` | Diff 视图与行内批注入口 |
@@ -156,6 +157,23 @@ workbench:
 `resolve_profile` 的优先级：`workbench.cli_profiles[agent_key]` > 内置模板 > registry 探测（terminal_only）。
 `model_catalog.list_models_sync(agent_key, settings)` 负责给界面提供模型候选项：opencode 读服务端模型列表，
 Claude 读本机 Claude 配置，自定义 CLI 读 `models` 配置。
+
+### 3.3 子进程一律后台静默（`proc.py`）
+
+工作台与语音链路拉起的全部子进程（CLI agent、`opencode service start`、Node sidecar、`git`、`taskkill`、
+`node --version` 探测）统一经 `src/voicework/proc.py` 启动：
+
+- 入口：`run_hidden`（同步短命令）、`popen_hidden`（需 stdio 协议的长生命周期进程）、
+  `async_exec_hidden`（asyncio 子进程）、`spawn_daemon`（守护型命令，输出只进日志文件）。
+- Windows 下统一附加 `CREATE_NO_WINDOW` + `STARTUPINFO(STARTF_USESHOWWINDOW, SW_HIDE)`、`close_fds=True`，
+  默认 `stdin=DEVNULL`：打包版（`console=False`）与开发运行时都不弹黑框、不闪窗、不抢焦点。
+- npm 全局安装的 `.cmd` / `.bat` shim（`claude.cmd`、`codex.cmd` 等）由 `resolve_command` 解析后显式走
+  `cmd.exe /d /s /c`，参数逐个加双引号，避免 `& | < > ^` 被 cmd 当语法。
+- `opencode service start` 的 stdout/stderr 追加写入 `DATA_DIR/logs/opencode_service.log`（超过 2 MB 轮转为 `.old`），
+  不走 capture 管道，避免守护进程继承句柄导致等待超时。
+- `terminal_only` 的 agent 不再弹终端窗口：仍以隐藏进程启动，并在任务日志里提示需配置 `workbench.cli_profiles` 模板。
+- `tests/test_proc.py` 静态守护：`src/voicework` 下除 `proc.py` 外出现裸 `subprocess.run/Popen`、
+  `asyncio.create_subprocess_exec/shell`、`os.system/popen` 即测试失败，防止后续新增调用回退到闪窗写法。
 
 ---
 

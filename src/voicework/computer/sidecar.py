@@ -23,6 +23,7 @@ from typing import Any, AsyncIterator
 
 import aiohttp
 
+from .. import proc as proc_util
 from ..settings import BASE_DIR, DATA_DIR, FROZEN
 
 
@@ -64,17 +65,13 @@ def resolve_node(explicit: str = "") -> str:
             "未检测到 Node.js。电脑操控需要 Node.js ≥ 22：请先安装 Node.js（https://nodejs.org），或重启应用后重试。"
         )
     try:
-        res = subprocess.run(
-            [cand, "--version"], capture_output=True, text=True, timeout=8,
-            encoding="utf-8", errors="replace",
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        res = proc_util.run_hidden([cand, "--version"], timeout=8)
     except Exception as e:  # noqa: BLE001
         raise SkydiveUnavailable(f"无法执行 Node.js（{cand}）：{type(e).__name__}: {e}") from e
     ver = (res.stdout or "").strip()
     m = re.match(r"v?(\d+)", ver)
     if res.returncode != 0 or not m:
-        raise SkydiveUnavailable(f"Node.js 版本探测失败：{ver or res.stderr.strip() or '未知输出'}")
+        raise SkydiveUnavailable(f"Node.js 版本探测失败：{ver or (res.stderr or '').strip() or '未知输出'}")
     if int(m.group(1)) < 22:
         raise SkydiveUnavailable(f"Node.js 版本过低（{ver}），电脑操控需要 Node.js ≥ 22。")
     return cand
@@ -160,14 +157,13 @@ class SkydiveSidecar:
             "flags": flags,
         }
 
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
-            proc = subprocess.Popen(
+            # 隐藏窗口启动；NDJSON 协议需要 stdin/stdout/stderr 全走管道
+            proc = proc_util.popen_hidden(
                 [node, str(self._host_script)],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                cwd=str(self._host_script.parent),
+                cwd=str(self._host_script.parent), new_group=True,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
-                creationflags=creationflags,
             )
         except Exception as e:  # noqa: BLE001
             raise SkydiveUnavailable(f"无法启动电脑操控 sidecar：{type(e).__name__}: {e}") from e
@@ -275,10 +271,8 @@ class SkydiveSidecar:
             self._kill_proc(proc)
             if os.name == "nt" and proc.pid:
                 try:
-                    subprocess.run(
-                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                        capture_output=True, timeout=5,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    proc_util.run_hidden(
+                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"], timeout=5,
                     )
                 except Exception:  # noqa: BLE001
                     pass

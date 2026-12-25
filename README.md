@@ -114,6 +114,10 @@ copy .env.example .env                   # 然后填入三类模型 API Key（AS
   `Esc` / 停止按钮 → `POST /stop`，引擎释放键鼠与抢占护栏；移动物理鼠标超过阈值或按原生急停键会触发人工接管并停止任务。
 - 工作台与语音链路相互独立：`ui/app.py` 启动时创建 `WorkbenchStore` + `WorkbenchOrchestrator`（自有事件循环线程）+
   `WorkbenchBridge`，界面通过 Qt 信号接收调度事件。
+- 子进程一律后台静默：项目拉起的全部子进程（CLI agent、`opencode service start`、Node sidecar、`git`、`taskkill`、
+  版本探测等）统一经 `src/voicework/proc.py`，Windows 下附加 `CREATE_NO_WINDOW` + `STARTUPINFO(SW_HIDE)`，
+  不弹控制台、不闪窗、不抢焦点；npm 的 `.cmd/.bat` shim 显式经 `cmd.exe /d /s /c` 并逐参数加引号；
+  守护进程（如 opencode 服务启动）输出追加到 `DATA_DIR/logs/opencode_service.log`（2 MB 轮转为 `.old`）。
 
 ### 目录结构
 
@@ -124,6 +128,7 @@ voicework/
 ├─ src/voicework/
 │  ├─ __main__.py              # 入口：默认 GUI，--mcp 启动 MCP server
 │  ├─ settings.py              # .env + settings.yaml 加载；DATA_DIR 选址与数据迁移
+│  ├─ proc.py                  # 统一隐藏窗口子进程启动（CREATE_NO_WINDOW / SW_HIDE / .cmd shim / 日志重定向）
 │  ├─ agent/{events,runtime}.py# 事件总线；语音/打字会话运行时（分流、历史、回撤、确认）
 │  ├─ chat_prefs.py            # 会话级偏好（工作区 / 路由 / 对话模型 / Agent 模型）默认值与合并
 │  ├─ asr/volcano.py           # 火山 2.0 双向流式 ASR（WebSocket，二遍识别）
@@ -190,6 +195,7 @@ verify_before_done / overlay_hud / max_stuck_steps / approval_timeout_s / task_t
 | `skydive/computer-memory.jsonl` | 电脑操控的跨应用操作记忆（本地） |
 | `skydive/native/bin/SkydiveNative.exe` | 电脑操控原生桥（首次使用由 .NET 4.x 编译，按源码哈希校验） |
 | `server_backups/` | 修改 agent MCP 配置前的备份 |
+| `logs/` | 后台静默子进程日志（如 `opencode_service.log`，超过 2 MB 轮转为 `.old`） |
 | `debug/`、`boot.log` | 自检截图与启动诊断日志 |
 | `.model_setup_shown`、`.agents_probed` | 首次运行提示只弹一次的标记 |
 
@@ -202,7 +208,8 @@ verify_before_done / overlay_hud / max_stuck_steps / approval_timeout_s / task_t
 测试默认不访问网络；例外是 `tests/test_opencode_runner.py`：它是对本机 opencode 服务的**真实集成测试**，
 需要本机 opencode 后台服务在运行且其模型凭据有效。服务不可用（无 `service.json` 密码）时自动 skip；
 服务在线但上游鉴权失败时会失败——这反映的是本机 opencode 的状态，不是代码回归（在 opencode 里重新登录 / 刷新
-provider 凭据即可）。
+provider 凭据即可）。`tests/test_proc.py` 还做静态守护：`src/voicework` 下除 `proc.py` 外直接出现
+`subprocess.run/Popen`、`asyncio.create_subprocess_*`、`os.system/popen` 等裸调用即失败（子进程必须经 `proc.py`）。
 
 ## 排障
 

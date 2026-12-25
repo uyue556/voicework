@@ -10,6 +10,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .. import proc
+
 
 class GitError(RuntimeError):
     """git 操作失败。"""
@@ -19,9 +21,9 @@ def _git(args: list[str], cwd: str | Path, timeout: float = 60.0) -> subprocess.
     if not shutil.which("git"):
         raise GitError("未找到 git 命令，请先安装 Git")
     try:
-        return subprocess.run(
-            ["git", *args], cwd=str(cwd), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout,
+        # 统一经 proc 隐藏窗口启动：打包版 console=False 下 git 不会闪黑框
+        return proc.run_hidden(
+            ["git", *args], cwd=str(cwd), timeout=timeout,
         )
     except FileNotFoundError as e:  # pragma: no cover
         raise GitError("未找到 git 命令，请先安装 Git") from e

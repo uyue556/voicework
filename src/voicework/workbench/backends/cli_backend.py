@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import os
-import subprocess
 from typing import Any, Callable
 
+from ... import proc
 from .base import AgentBackend, BackendRunResult
 from .cli_profiles import CliProfile, build_args, extract_session_id, parse_stream_json_line
 
@@ -38,21 +38,18 @@ class CliBackend(AgentBackend):
         args = build_args(self.profile, prompt, model)
         env = os.environ.copy()
         env.update(self.profile.env)
-        kwargs: dict[str, Any] = {}
-        if os.name == "nt":
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         # 非交互模板的 prompt 已通过参数传入：stdin 直接给 DEVNULL，避免 claude 等 CLI 等待 stdin 3 秒
         stdin = asyncio.subprocess.PIPE if self.profile.terminal_only else asyncio.subprocess.DEVNULL
         try:
-            proc = await asyncio.create_subprocess_exec(
-                self.profile.command, *args,
+            # 隐藏窗口启动（CREATE_NO_WINDOW + SW_HIDE；.cmd/.bat shim 自动经 cmd /d /s /c 并逐参加引号）
+            child = await proc.async_exec_hidden(
+                [self.profile.command, *args],
                 cwd=str(cwd) if cwd else None,
                 stdin=stdin,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
                 limit=self.MAX_LINE_BYTES,
-                **kwargs,
             )
         except FileNotFoundError:
             err = f"未找到 {self.profile.command} 命令"
@@ -62,16 +59,16 @@ class CliBackend(AgentBackend):
             err = f"{type(e).__name__}: {e}"
             self._emit("error", {"message": err})
             return BackendRunResult("failed", error=err)
-        self._proc = proc
+        self._proc = child
         if self.profile.terminal_only:
             self._emit("log", {
                 "text": f"[终端交互模式] 已启动 {self.profile.command}；自动注入 prompt 需在 workbench.cli_profiles 配置命令模板",
             })
 
         async def read_stdout() -> None:
-            assert proc.stdout is not None
+            assert child.stdout is not None
             while True:
-                raw = await proc.stdout.readline()
+                raw = await child.stdout.readline()
                 if not raw:
                     break
                 line = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -85,9 +82,9 @@ class CliBackend(AgentBackend):
                     self._emit("assistant_delta", {"delta": line + "\n"})
 
         async def read_stderr() -> None:
-            assert proc.stderr is not None
+            assert child.stderr is not None
             while True:
-                raw = await proc.stderr.readline()
+                raw = await child.stderr.readline()
                 if not raw:
                     break
                 line = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -99,7 +96,7 @@ class CliBackend(AgentBackend):
         exit_code: int | None = None
         try:
             await asyncio.wait_for(asyncio.gather(read_stdout(), read_stderr()), timeout=self.timeout_s)
-            exit_code = await proc.wait()
+            exit_code = await child.wait()
         except asyncio.TimeoutError:
             try:
                 await self.cancel()
@@ -132,32 +129,31 @@ class CliBackend(AgentBackend):
         return BackendRunResult("done", exit_code=0, session_id=self._session_id)
 
     async def send(self, text: str) -> None:
-        proc = self._proc
-        if proc is not None and proc.stdin is not None and proc.returncode is None:
+        child = self._proc
+        if child is not None and child.stdin is not None and child.returncode is None:
             try:
-                proc.stdin.write((text.rstrip("\n") + "\n").encode("utf-8"))
-                await proc.stdin.drain()
+                child.stdin.write((text.rstrip("\n") + "\n").encode("utf-8"))
+                await child.stdin.drain()
             except Exception:  # noqa: BLE001
                 pass
 
     async def cancel(self) -> None:
         self._cancelled = True
-        proc = self._proc
-        if proc is None or proc.returncode is not None:
+        child = self._proc
+        if child is None or child.returncode is not None:
             return
         try:
             if os.name == "nt":
-                killer = await asyncio.create_subprocess_exec(
-                    "taskkill", "/PID", str(proc.pid), "/T", "/F",
+                killer = await proc.async_exec_hidden(
+                    ["taskkill", "/PID", str(child.pid), "/T", "/F"],
                     stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 await killer.wait()
             else:
-                proc.terminate()
+                child.terminate()
         except Exception:  # noqa: BLE001
             try:
-                proc.kill()
+                child.kill()
             except Exception:  # noqa: BLE001
                 pass
 

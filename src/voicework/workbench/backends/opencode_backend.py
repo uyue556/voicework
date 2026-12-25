@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import shutil
-import subprocess
 import time
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+from ... import proc
 from ...agent import events as ev
 from ...agent.events import EventBus
 from ...opencode import OpencodeClient, OpencodeRunner, SessionManager
@@ -43,13 +43,14 @@ async def ensure_service(base_url: str = DEFAULT_BASE_URL, wait_s: float = 12.0)
         return False, f"无法连接 opencode 服务 {base_url}"
     exe = shutil.which("opencode")
     if exe:
-        kwargs: dict[str, Any] = {}
-        if os.name == "nt":
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        from ...settings import DATA_DIR
+
+        # 后台静默启动：无窗口、stdin 接 DEVNULL、输出只进日志文件（不走管道，避免守护进程继承句柄卡超时）
+        log_path = Path(DATA_DIR) / "logs" / "opencode_service.log"
         try:
             await asyncio.to_thread(
-                subprocess.run, [exe, "service", "start"],
-                capture_output=True, text=True, timeout=20, **kwargs,
+                proc.spawn_daemon, [exe, "service", "start"],
+                log_path=log_path, timeout=20,
             )
         except Exception:  # noqa: BLE001
             pass

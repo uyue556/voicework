@@ -63,6 +63,7 @@ a = Analysis(
         "voicework.workbench.opencode_sync",
         "voicework.computer",
         "voicework.computer.sidecar",
+        "voicework.proc",
         "voicework.workbench.git_ops",
         "voicework.workbench.backends",
         "voicework.workbench.backends.opencode_backend",
