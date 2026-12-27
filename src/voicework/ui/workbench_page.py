@@ -8,9 +8,10 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -28,7 +30,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..workbench import git_ops, model_catalog, review
+from ..workbench import cleanup as wb_cleanup
+from ..workbench import git_ops, memory as wb_memory, model_catalog, review
 from ..workbench import models as M
 from . import dialogs
 from . import theme as T
@@ -392,11 +395,160 @@ class NewTaskDialog(FramelessDialog):
         }
 
 
+class _PromptBody(QLabel):
+    """用户提示词正文：可选中的纯文本，右键发出 menuRequested(global_pos)。"""
+
+    menuRequested = Signal(object)
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(text, parent)
+        self.setWordWrap(True)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.setCursor(Qt.IBeamCursor)
+        self.setFont(T.qfont(13.5, 400, T.SANS))
+        T.style(self, lambda w: f"QLabel {{ color: {T.TEXT}; background: transparent; border: none; }}")
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        event.accept()
+        self.menuRequested.emit(event.globalPos())
+
+
+class _PromptBlock(QFrame):
+    """方案 D：无底框、无分隔线的用户消息块；悬停显示「⋯」，右键/⋯ 均弹出同一菜单。"""
+
+    menuRequested = Signal(object)
+
+    def __init__(self, text: str, badge: str = "", parent=None):
+        super().__init__(parent)
+        self.setObjectName("PromptBlock")
+        T.style(self, lambda w: "QFrame#PromptBlock { background: transparent; border: none; }")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 2, 0, 2)
+        v.setSpacing(1)
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        hdr.setSpacing(6)
+        hdr.addWidget(_label("你", 11.5, 600, T.SANS, T.TEXT_3), 0, Qt.AlignVCenter)
+        if badge:
+            hdr.addWidget(_label(badge, 11, 400, T.MONO, T.MUTED), 0, Qt.AlignVCenter)
+        hdr.addStretch(1)
+        self._more = QPushButton("⋯")
+        self._more.setCursor(Qt.PointingHandCursor)
+        self._more.setFixedSize(24, 22)
+        self._more.setToolTip("更多操作：编辑并重发 / 回撤 / 复制")
+        T.style(
+            self._more,
+            lambda w: (
+                f"QPushButton {{ background: transparent; color: {T.TEXT_3}; border: none; border-radius: 6px; "
+                f"padding: 0; font-size: 15px; font-weight: 700; }}"
+                f"QPushButton:hover {{ background: {T.BG_HOVER}; color: {T.TEXT}; }}"
+            ),
+        )
+        self._more.hide()
+        hdr.addWidget(self._more, 0, Qt.AlignVCenter)
+        v.addLayout(hdr)
+        self.body = _PromptBody(text)
+        v.addWidget(self.body)
+        self._more.clicked.connect(self._emit_from_button)
+        self.body.menuRequested.connect(self.menuRequested.emit)
+        self.setContextMenuPolicy(Qt.DefaultContextMenu)
+
+    def _emit_from_button(self) -> None:
+        self.menuRequested.emit(self._more.mapToGlobal(QPoint(self._more.width(), self._more.height())))
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._more.show()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._more.hide()
+        super().leaveEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        event.accept()
+        self.menuRequested.emit(event.globalPos())
+
+
+class _PromptRow(QWidget):
+    """用户消息靠右排布：左侧弹性空白，消息块最宽占可用宽度的 82%（上限 520px）。"""
+
+    def __init__(self, block: _PromptBlock, parent=None):
+        super().__init__(parent)
+        self.setObjectName("PromptRow")
+        self.setStyleSheet("QWidget#PromptRow { background: transparent; border: none; }")
+        self.block = block
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(0)
+        h.addStretch(1)
+        h.addWidget(block, 0)
+        block.setMaximumWidth(420)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        try:
+            self.block.setMaximumWidth(max(220, min(520, int(self.width() * 0.82))))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class PromptEditDialog(FramelessDialog):
+    """编辑并重发：多行编辑提示词，确认后由调用方回撤旧内容并重新入队。"""
+
+    def __init__(self, parent=None, text: str = "", running: bool = False):
+        sub = "修改后会回撤这条提示词及其之后的全部输出，并用新文本重新执行；工作树里的文件改动不会自动撤销。"
+        if running:
+            sub += "\n当前任务正在运行，将先取消本次执行后重发。"
+        super().__init__(parent, title="编辑并重发", subtitle=sub)
+        self.setMinimumWidth(600)
+        root = self.body_layout
+        root.setContentsMargins(24, 10, 24, 20)
+        root.setSpacing(10)
+        self._edit = QPlainTextEdit(text)
+        self._edit.setMinimumHeight(150)
+        self._edit.setFont(T.qfont(13.5, 400, T.SANS))
+        T.style(
+            self._edit,
+            lambda w: (
+                f"QPlainTextEdit {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE_STRONG}; border-radius: 10px; "
+                f"padding: 8px 10px; color: {T.TEXT}; font-size: 13px; selection-background-color: {T.ACCENT}; }}"
+                f"QPlainTextEdit:focus {{ border-color: {T.TEXT_3}; }}"
+            ),
+        )
+        root.addWidget(self._edit)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 4, 0, 0)
+        row.setSpacing(8)
+        row.addStretch(1)
+        cancel = _btn("取消", "ghost")
+        cancel.clicked.connect(self.reject)
+        row.addWidget(cancel)
+        ok = _btn("保存并重发", "primary")
+        ok.clicked.connect(self._on_ok)
+        row.addWidget(ok)
+        root.addLayout(row)
+        self._edit.setFocus()
+        cur = self._edit.textCursor()
+        cur.movePosition(cur.MoveOperation.End)
+        self._edit.setTextCursor(cur)
+
+    def _on_ok(self) -> None:
+        if not self._edit.toPlainText().strip():
+            dialogs.info(self, "无法重发", "提示词不能为空")
+            return
+        self.accept()
+
+    def text(self) -> str:
+        return self._edit.toPlainText().strip()
+
+
 class WorkbenchPage(QWidget):
     taskSelected = Signal(str)
     opencodeSynced = Signal(str, int)
     listenRequested = Signal()
     stopRequested = Signal()
+    memoryExtracted = Signal(object)
+    memoryExtractFailed = Signal(str)
 
     def __init__(self, store=None, orchestrator=None, parent=None):
         super().__init__(parent)
@@ -418,7 +570,14 @@ class WorkbenchPage(QWidget):
         self._sync = False
         self._ws_model_syncing = False
         self._oc_syncing: set[str] = set()
+        self._notify_center = None
+        self._auto_service = None
+        self._mem_dialog = None
+        self._mem_edit = None
+        self._mem_ws_id = ""
         self.opencodeSynced.connect(self._on_opencode_synced)
+        self.memoryExtracted.connect(self._on_memory_extracted)
+        self.memoryExtractFailed.connect(self._on_memory_extract_failed)
         self._build_ui()
         self.reload()
         self._sync_send_btn()
@@ -447,6 +606,25 @@ class WorkbenchPage(QWidget):
         head.addWidget(self._combo_agent, 0, Qt.AlignVCenter)
         self._status_lbl = _label("活动 0", 11.5, 400, T.MONO, T.TEXT_3)
         head.addWidget(self._status_lbl, 0, Qt.AlignVCenter)
+        self._usage_lbl = _label("", 11.5, 400, T.MONO, T.TEXT_3)
+        self._usage_lbl.hide()
+        head.addWidget(self._usage_lbl, 0, Qt.AlignVCenter)
+        self._btn_notify = _btn("通知", "ghost", small=True)
+        self._btn_notify.setToolTip("任务通知：需要你 / 已完成 / 失败")
+        self._btn_notify.clicked.connect(self._on_notifications)
+        head.addWidget(self._btn_notify, 0, Qt.AlignVCenter)
+        self._btn_memory = _btn("记忆", "ghost", small=True)
+        self._btn_memory.setToolTip("编辑当前工作区的长期记忆（会注入后续任务提示词）")
+        self._btn_memory.clicked.connect(self._on_memory)
+        head.addWidget(self._btn_memory, 0, Qt.AlignVCenter)
+        self._btn_auto = _btn("定时", "ghost", small=True)
+        self._btn_auto.setToolTip("定时自动化：按计划把提示词派发成工作台任务")
+        self._btn_auto.clicked.connect(self._on_automations)
+        head.addWidget(self._btn_auto, 0, Qt.AlignVCenter)
+        self._btn_cleanup = _btn("清理", "ghost", small=True)
+        self._btn_cleanup.setToolTip("预览并清理旧任务的工作树（未合并分支自动保留）")
+        self._btn_cleanup.clicked.connect(self._on_cleanup)
+        head.addWidget(self._btn_cleanup, 0, Qt.AlignVCenter)
         self._btn_new = _btn("+ 新建任务", "primary")
         self._btn_new.clicked.connect(self._on_new_task)
         head.addWidget(self._btn_new, 0, Qt.AlignVCenter)
@@ -633,6 +811,20 @@ class WorkbenchPage(QWidget):
         dv.addLayout(diff_btns)
         self._commit_hint = _label("", 11, 400, T.MONO, T.MUTED, wrap=True)
         dv.addWidget(self._commit_hint)
+        # 提交之后：推送 / PR / 把检查与评审意见回流给 Agent
+        ship_btns = QHBoxLayout()
+        ship_btns.setSpacing(6)
+        b_push = _btn("推送分支", "ghost", small=True)
+        b_push.clicked.connect(self._on_push)
+        b_pr = _btn("创建 PR", "ghost", small=True)
+        b_pr.clicked.connect(self._on_create_pr)
+        b_prfb = _btn("PR 反馈", "ghost", small=True)
+        b_prfb.setToolTip("读取 PR 的失败 checks 与评审意见，作为反馈追加给任务")
+        b_prfb.clicked.connect(self._on_pr_feedback)
+        for b in (b_push, b_pr, b_prfb):
+            ship_btns.addWidget(b)
+        ship_btns.addStretch(1)
+        dv.addLayout(ship_btns)
         self._diff_view = DiffView()
         self._diff_view.lineClicked.connect(self._on_diff_line_clicked)
         self._diff_scroll = _scroll(self._diff_view)
@@ -1009,40 +1201,16 @@ class WorkbenchPage(QWidget):
         if kind != "assistant_delta":
             self._last_assistant_lbl = None
         if kind == "user_text":
-            card = QFrame()
-            T.style(card, lambda w: f"QFrame {{ background: {T.BUBBLE}; border: none; border-radius: 12px; }}")
-            v = QVBoxLayout(card)
-            v.setContentsMargins(12, 8, 12, 9)
-            v.setSpacing(3)
             text = str(payload.get("text", ""))
-            hdr = QHBoxLayout()
-            hdr.setContentsMargins(0, 0, 0, 0)
-            hdr.setSpacing(6)
-            hdr.addWidget(_label("你", 11.5, 600, T.SANS, T.TEXT_3))
-            if payload.get("source") == "opencode_sync":
-                hdr.addWidget(_label("同步自 opencode", 11, 400, T.MONO, T.MUTED))
-            hdr.addStretch(1)
-            if event_id is not None and self._orch is not None and not payload.get("backfill"):
-                rb = QPushButton("回撤")
-                rb.setCursor(Qt.PointingHandCursor)
-                rb.setFixedHeight(22)
-                rb.setToolTip("回撤此提示词及其之后的输出，并放回输入框")
-                T.style(
-                    rb,
-                    lambda w: (
-                        f"QPushButton {{ background: transparent; color: {T.TEXT_3}; border: none; "
-                        f"border-radius: 6px; padding: 0 7px; font-family: {T.SANS_QSS}; font-size: 11.5px; }}"
-                        f"QPushButton:hover {{ background: {T.BG_HOVER}; color: {T.TEXT}; }}"
-                    ),
-                )
-                eid = int(event_id)
-                rb.clicked.connect(lambda _=False, i=eid, t=text: self._on_retract_prompt(i, t))
-                hdr.addWidget(rb, 0, Qt.AlignVCenter)
-            v.addLayout(hdr)
-            lb = _label(text, 13.5, 400, T.SANS, T.TEXT, wrap=True)
-            lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            v.addWidget(lb)
-            self._feed_box.addWidget(card)
+            backfill = bool(payload.get("backfill")) or payload.get("source") == "opencode_sync"
+            badge = "同步自 opencode" if payload.get("source") == "opencode_sync" else ""
+            block = _PromptBlock(text, badge=badge)
+            block.menuRequested.connect(
+                lambda pos, i=event_id, t=text, b=backfill, body=block.body: self._show_prompt_menu(pos, i, t, b, body)
+            )
+            # 用户消息靠右，助手回复留在左侧
+            self._feed_box.addWidget(_PromptRow(block))
+            self._last_prompt_body = block.body
         elif kind == "assistant_delta":
             delta = str(payload.get("delta", ""))
             if not delta:
@@ -1088,6 +1256,14 @@ class WorkbenchPage(QWidget):
             )
         elif kind == "split":
             self._feed_box.addWidget(_label(f"已拆分为 {payload.get('count', 0)} 个子任务", 11, 400, T.MONO, T.MUTED))
+        elif kind == "worktree_progress":
+            self._feed_box.addWidget(_label("工作树  " + str(payload.get("text", "")), 11, 400, T.MONO, T.MUTED, wrap=True))
+        elif kind == "hook_status":
+            st = str(payload.get("state", ""))
+            msg = str(payload.get("message", "") or "")
+            label = {"working": "执行中", "done": "本轮结束", "error": "出错"}.get(st, st)
+            color = T.ERR if st == "error" else T.TEXT_3
+            self._feed_box.addWidget(_label(f"Agent  {label}  {msg}".strip(), 11.5, 400, T.MONO, color, wrap=True))
 
     def _refresh_diff(self, task) -> None:
         if self._store is None or task is None:
@@ -1356,6 +1532,81 @@ class WorkbenchPage(QWidget):
             dialogs.info(self, "移除失败", str(res.get("error") or "未知错误"))
         self._render_task(self._current_task_id)
 
+    # ── 用户提示词右键菜单（编辑并重发 / 回撤 / 复制）────────────
+    def _prompt_menu_qss(self) -> str:
+        return (
+            f"QMenu {{ background: {T.BG_ELEV}; color: {T.TEXT}; border: 1px solid {T.LINE_STRONG}; "
+            f"border-radius: 10px; padding: 6px; font-family: {T.SANS_QSS}; font-size: 13px; }}"
+            f"QMenu::item {{ padding: 7px 22px 7px 14px; border-radius: 6px; }}"
+            f"QMenu::item:selected {{ background: {T.BG_HOVER}; color: {T.TEXT}; }}"
+            f"QMenu::separator {{ height: 1px; background: {T.LINE}; margin: 5px 6px; }}"
+        )
+
+    def _build_prompt_menu(self, event_id, text: str, backfill: bool, body=None) -> QMenu:
+        menu = QMenu(self)
+        menu.setStyleSheet(self._prompt_menu_qss())
+        selected = ""
+        try:
+            selected = (body.selectedText() or "").strip() if body is not None else ""
+        except Exception:  # noqa: BLE001
+            selected = ""
+        can_edit = (
+            not backfill and event_id is not None and self._orch is not None and bool(self._current_task_id)
+            and self._store is not None
+        )
+        if can_edit:
+            eid = int(event_id)
+            menu.addAction("编辑并重发…").triggered.connect(lambda: self._on_edit_resend(eid, text))
+            menu.addAction("回撤").triggered.connect(lambda: self._on_retract_prompt(eid, text))
+            menu.addSeparator()
+        if selected:
+            menu.addAction("复制选中文本").triggered.connect(lambda: self._copy_text(selected))
+        menu.addAction("复制全文").triggered.connect(lambda: self._copy_text(text))
+        return menu
+
+    def _show_prompt_menu(self, global_pos, event_id, text: str, backfill: bool, body=None) -> None:
+        menu = self._build_prompt_menu(event_id, text, backfill, body)
+        menu.exec(global_pos)
+
+    @staticmethod
+    def _copy_text(text: str) -> None:
+        try:
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(text or "")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_edit_resend(self, event_id: int, old_text: str) -> None:
+        """编辑并重发：回撤该提示词及之后的输出，再用修改后的文本重新入队同一任务。"""
+        if self._store is None or self._orch is None or not self._current_task_id:
+            return
+        task = self._store.get_task(self._current_task_id)
+        if task is None:
+            return
+        dlg = PromptEditDialog(self, old_text, running=task.status in M.ACTIVE_STATUSES)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        new_text = dlg.text()
+        if not new_text:
+            return
+        task_id = self._current_task_id
+        res = self._orch.retract_prompt(task_id, event_id)
+        if not res.get("ok"):
+            dialogs.info(self, "回撤失败", str(res.get("error") or "未知错误"))
+            return
+        follow = self._orch.follow_up(task_id, new_text)
+        if follow is None:
+            dialogs.info(self, "重发失败", "任务不存在，已将新文本放回输入框。")
+            self._input.setText(new_text)
+            self._input.setFocus()
+            return
+        self._pending_perm_id = ""
+        self._refresh_tasks_keep()
+        self._refresh_status()
+        if self._store.get_task(task_id) is not None:
+            self._render_task(task_id)
+
     def _on_retract_prompt(self, event_id: int, text: str) -> None:
         if self._store is None or self._orch is None or not self._current_task_id:
             return
@@ -1453,7 +1704,19 @@ class WorkbenchPage(QWidget):
             return
         res = review.commit_task(self._store, task.id, msg)
         if not res.get("ok"):
-            dialogs.info(self, "提交失败", str(res.get("error") or "未知错误"))
+            err = str(res.get("error") or "未知错误")
+            if res.get("stage") == "commit" and self._orch is not None and dialogs.ask_yes_no(
+                self, "提交失败", "git 提交失败（可能是 pre-commit hook 未通过）。",
+                f"{err[:600]}\n\n是否把失败输出和暂存文件交给 Agent 修复？",
+                yes_text="交给 Agent 修复", no_text="关闭",
+            ):
+                out = review.fix_commit_with_ai(self._orch, self._store, task.id, msg, err)
+                if out.get("ok"):
+                    dialogs.info(self, "已追加修复指示", "已把失败输出交给该任务的 Agent，修复后请重新提交。")
+                else:
+                    dialogs.info(self, "无法追加", str(out.get("error") or "未知错误"))
+            else:
+                dialogs.info(self, "提交失败", err)
             return
         self._commit_msg = ""
         self._commit_hint.setText("")
@@ -1477,3 +1740,409 @@ class WorkbenchPage(QWidget):
         self._orch.answer_permission(self._current_task_id, req_id, decision)
         self._pending_perm_id = ""
         self._perm_bar.hide()
+
+    # ── 通知中心（由 app 注入 NotificationCenter）────────────────
+    def set_notification_center(self, center) -> None:
+        self._notify_center = center
+        self.refresh_notifications()
+
+    def refresh_notifications(self) -> None:
+        n = 0
+        if self._notify_center is not None:
+            try:
+                n = self._notify_center.unread_count()
+            except Exception:  # noqa: BLE001
+                n = 0
+        self._btn_notify.setText(f"通知 {n}" if n else "通知")
+        T.style(
+            self._btn_notify,
+            lambda w: _btn_qss("primary" if n else "ghost", True),
+        )
+
+    def _open_task_from_notification(self, task_id: str) -> None:
+        if self._store is None or not task_id:
+            return
+        task = self._store.get_task(task_id)
+        if task is None:
+            dialogs.info(self, "任务不存在", "这条通知对应的任务已被删除。")
+            return
+        if task.workspace_id and task.workspace_id != self._current_ws_id:
+            idx = self._combo_ws.findData(task.workspace_id)
+            if idx >= 0:
+                self._combo_ws.setCurrentIndex(idx)
+        self.select_task(task_id)
+
+    def _on_notifications(self) -> None:
+        nc = self._notify_center
+        if nc is None:
+            dialogs.info(self, "通知", "通知中心尚未启动")
+            return
+        menu = QMenu(self)
+        items = nc.list(limit=15)
+        if not items:
+            act = menu.addAction("暂无通知")
+            act.setEnabled(False)
+        level_prefix = {"needs_input": "[需要你]", "done": "[已完成]", "failed": "[失败]"}
+        for n in items:
+            text = f"{'' if n.get('read') else '● '}{level_prefix.get(n.get('level'), '')} {n.get('title', '')}"
+            sub = str(n.get("text") or "").strip().replace("\n", " ")
+            if sub:
+                text += f" · {sub[:36]}"
+            if n.get("muted"):
+                text += "（已静音）"
+            act = menu.addAction(text)
+            act.triggered.connect(lambda _=False, nid=int(n["id"]), tid=str(n.get("task_id") or ""): (
+                nc.mark_read(ids=[nid]), self._open_task_from_notification(tid)
+            ))
+        menu.addSeparator()
+        menu.addAction("全部标为已读").triggered.connect(lambda: nc.mark_read(all_=True))
+        ws_id = self._current_ws_id
+        if ws_id:
+            muted = nc.is_muted(ws_id)
+            menu.addAction(("取消静音当前工作区" if muted else "静音当前工作区")).triggered.connect(
+                lambda: nc.set_muted(ws_id, not muted)
+            )
+        menu.exec(self._btn_notify.mapToGlobal(self._btn_notify.rect().bottomLeft()))
+
+    # ── 工作树清理 ──────────────────────────────────────────────
+    def _on_cleanup(self) -> None:
+        if self._store is None:
+            return
+        rules = (self._wb_cfg().get("cleanup") or {}) if isinstance(self._wb_cfg().get("cleanup"), dict) else {}
+        prev = wb_cleanup.preview_cleanup(self._store, rules)
+        items = prev.get("items") or []
+        if not items:
+            dialogs.info(self, "清理工作树", "没有符合条件的旧工作树可清理。\n"
+                         f"当前规则：状态 {', '.join(prev['rules']['statuses'])}，超过 {prev['rules']['older_than_days']} 天未更新。")
+            return
+        lines = []
+        for it in items[:12]:
+            mb = it["size"] / (1024 * 1024)
+            flag = "可删" if it["deletable"] else f"跳过（{it['reason']}）"
+            lines.append(f"· {it['title']}  [{it['status']}]  {mb:.1f} MB  {flag}")
+        if len(items) > 12:
+            lines.append(f"… 共 {len(items)} 项")
+        total_mb = prev["total_bytes"] / (1024 * 1024)
+        info = f"将删除 {len(prev['deletable_ids'])} 个工作树，预计释放 {total_mb:.1f} MB。"
+        if prev["preserved_branches"]:
+            info += f"\n未合并分支将保留：{', '.join(prev['preserved_branches'][:6])}"
+        if not prev["deletable_ids"]:
+            dialogs.info(self, "清理工作树", "\n".join(lines))
+            return
+        if not dialogs.ask_yes_no(self, "清理工作树", "\n".join(lines), info,
+                                  yes_text="删除工作树", no_text="取消", default_yes=False):
+            return
+        out = wb_cleanup.run_cleanup(self._store, rules)
+        msg = f"已删除 {len(out['removed_ids'])} 个工作树，释放 {out['freed_bytes'] / (1024 * 1024):.1f} MB。"
+        if out["preserved_branches"]:
+            msg += f"\n保留的分支：{', '.join(out['preserved_branches'])}"
+        if out["errors"]:
+            msg += "\n失败：" + "；".join(f"{e['task_id']}: {e['error']}" for e in out["errors"])
+        dialogs.info(self, "清理完成", msg)
+        self._refresh_tasks()
+        self._refresh_status()
+
+    # ── 工作区长期记忆 ──────────────────────────────────────────
+    def _on_memory(self) -> None:
+        if self._store is None:
+            return
+        ws = self._current_ws()
+        if ws is None:
+            dialogs.info(self, "长期记忆", "请先添加并选择工作区。")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("工作区长期记忆")
+        dlg.setMinimumSize(620, 460)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        lay.addWidget(_label(f"{ws.name} · 会作为参考前缀注入后续任务提示词；疑似密钥会自动过滤", 12, 400, T.SANS, T.TEXT_3, wrap=True))
+        edit = QPlainTextEdit()
+        edit.setPlainText(wb_memory.read_memory(self._store, ws.id))
+        edit.setPlaceholderText("- 构建命令用 pnpm build\n- 测试用 pnpm test\n- 提交前必须通过 lint")
+        edit.setFont(T.qfont(13, 400, T.SANS))
+        edit.setStyleSheet(
+            f"QPlainTextEdit {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE_STRONG}; border-radius: 10px; "
+            f"padding: 8px 10px; color: {T.TEXT}; }}"
+        )
+        lay.addWidget(edit, 1)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self._mem_dialog, self._mem_edit, self._mem_ws_id = dlg, edit, ws.id
+        b_extract = _btn("从最近任务提炼", "ghost", small=True)
+        b_extract.setToolTip("调用 LLM 合并现有记忆与最近完成任务，结果先填入编辑器，确认后点保存才生效")
+        b_extract.clicked.connect(self._on_memory_extract)
+        row.addWidget(b_extract)
+        row.addStretch(1)
+        b_cancel = _btn("取消", "ghost", small=True)
+        b_cancel.clicked.connect(dlg.reject)
+        row.addWidget(b_cancel)
+
+        def _save() -> None:
+            wb_memory.write_memory(self._store, ws.id, edit.toPlainText())
+            dlg.accept()
+
+        b_save = _btn("保存记忆", "primary", small=True)
+        b_save.clicked.connect(_save)
+        row.addWidget(b_save)
+        lay.addLayout(row)
+        dlg.exec()
+        self._mem_dialog = None
+        self._mem_edit = None
+
+    def _on_memory_extract(self) -> None:
+        if self._store is None or not self._mem_ws_id:
+            return
+        ws_id = self._mem_ws_id
+
+        async def _ask(messages: list[dict[str, str]]) -> str:
+            from ..brain.llm import LLMClient
+
+            client = LLMClient(self._settings_obj())
+            parts: list[str] = []
+            async for delta in client.chat_stream(messages):
+                parts.append(delta)
+            return "".join(parts)
+
+        def _worker() -> None:
+            import asyncio
+
+            try:
+                out = asyncio.run(wb_memory.propose_memories(_ask, self._store, ws_id))
+                if out.get("ok"):
+                    self.memoryExtracted.emit(out.get("proposed", ""))
+                else:
+                    self.memoryExtractFailed.emit(str(out.get("error") or "提炼失败"))
+            except Exception as e:  # noqa: BLE001
+                self.memoryExtractFailed.emit(f"{type(e).__name__}: {e}")
+
+        if self._mem_edit is not None:
+            self._mem_edit.setPlaceholderText("正在调用 LLM 提炼…（结果会替换当前编辑内容，确认无误后点保存）")
+        threading.Thread(target=_worker, daemon=True, name="voicework-memory").start()
+
+    def _on_memory_extracted(self, text) -> None:
+        if self._mem_edit is not None:
+            self._mem_edit.setPlainText(str(text or ""))
+            self._mem_edit.setPlaceholderText("")
+
+    def _on_memory_extract_failed(self, message: str) -> None:
+        if self._mem_edit is not None:
+            self._mem_edit.setPlaceholderText(f"提炼失败：{message}")
+
+    # ── 推送 / PR / PR 反馈 ─────────────────────────────────────
+    def _on_push(self) -> None:
+        if self._store is None or not self._current_task_id:
+            return
+        res = review.push_task(self._store, self._current_task_id)
+        if not res.get("ok"):
+            dialogs.info(self, "推送失败", str(res.get("error") or "未知错误"))
+            return
+        dialogs.info(self, "已推送", f"分支 {res.get('branch')} 已推送到 origin。")
+
+    def _on_create_pr(self) -> None:
+        if self._store is None or not self._current_task_id:
+            return
+        draft = review.draft_pr_details(self._store, self._current_task_id)
+        if not draft.get("ok"):
+            dialogs.info(self, "无法创建 PR", str(draft.get("error") or "未知错误"))
+            return
+        title = dialogs.ask_text(self, "创建 PR", "PR 标题（将创建为 Draft PR）：", str(draft.get("title") or ""),
+                                 ok_text="创建 Draft PR", cancel_text="取消")
+        if title is None:
+            return
+        res = review.create_pr_task(self._store, self._current_task_id, title=title, body="", draft=True)
+        if not res.get("ok"):
+            dialogs.info(self, "创建 PR 失败", str(res.get("error") or "未知错误"))
+            return
+        dialogs.info(self, "已创建 Draft PR", str(res.get("url") or ""))
+
+    def _on_pr_feedback(self) -> None:
+        if self._store is None or self._orch is None or not self._current_task_id:
+            return
+        out = review.send_pr_feedback(self._orch, self._store, self._current_task_id)
+        if not out.get("ok"):
+            dialogs.info(self, "PR 反馈", str(out.get("error") or "没有可发送的反馈"))
+            return
+        dialogs.info(self, "已发送 PR 反馈", "已把 CI 失败与评审意见作为追加指示发给该任务的 Agent。")
+
+    # ── 用量摘要（由 app 的 UsageService 推送）────────────────────
+    def set_usage_summary(self, summary: dict) -> None:
+        if not isinstance(summary, dict):
+            return
+        b = summary.get("deepseek") or {}
+        if b.get("ok"):
+            cur = "¥" if str(b.get("currency") or "CNY").upper() in ("CNY", "RMB") else "$"
+            text = f"DeepSeek {cur}{float(b.get('total', 0.0)):.2f}"
+            tip = f"DeepSeek 余额：{b.get('topped_up', '?')}（充值）/ {b.get('granted', '?')}（赠送）"
+            if summary.get("low"):
+                text += " 偏低"
+            self._usage_lbl.setText(text)
+            self._usage_lbl.setToolTip(tip)
+        else:
+            self._usage_lbl.setText("DeepSeek 余额未知")
+            self._usage_lbl.setToolTip(str(b.get("error") or "未配置或网络不可用"))
+        self._usage_lbl.show()
+
+    # ── 定时自动化 ──────────────────────────────────────────────
+    def set_automation_service(self, svc) -> None:
+        self._auto_service = svc
+
+    def _on_automations(self) -> None:
+        if self._auto_service is None:
+            dialogs.info(self, "定时自动化", "自动化服务未启动（自检模式或初始化失败）。")
+            return
+        AutomationDialog(self, self._store, self._auto_service).exec()
+
+
+class AutomationDialog(QDialog):
+    """定时自动化管理：列表 + 新建表单（预设/简易 cron、precheck、立即运行）。"""
+
+    def __init__(self, parent, store, service):
+        super().__init__(parent)
+        self._store = store
+        self._svc = service
+        self.setWindowTitle("定时自动化")
+        self.setMinimumSize(700, 560)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        lay.addWidget(_label("把提示词按计划派发成工作台任务；完成后照常进入通知中心。", 12, 400, T.SANS, T.TEXT_3, wrap=True))
+        # 新建表单
+        form = QFrame()
+        T.style(form, lambda w: f"QFrame {{ background: {T.BG_SUBTLE}; border: 1px solid {T.LINE}; border-radius: 10px; }}")
+        fv = QVBoxLayout(form)
+        fv.setContentsMargins(12, 10, 12, 10)
+        fv.setSpacing(6)
+        r1 = QHBoxLayout()
+        r1.setSpacing(8)
+        self._name = QLineEdit()
+        self._name.setPlaceholderText("名称，例如：每日早报")
+        self._name.setFixedHeight(32)
+        r1.addWidget(self._name, 2)
+        self._ws = QComboBox()
+        self._ws.setFixedHeight(32)
+        _style_combo(self._ws)
+        for ws in store.list_workspaces():
+            self._ws.addItem(ws.name, ws.id)
+        r1.addWidget(self._ws, 2)
+        self._sched = QComboBox()
+        self._sched.setFixedHeight(32)
+        _style_combo(self._sched)
+        for label, val in (("每天", "daily"), ("工作日", "weekdays"), ("每周（指定星期）", "weekly"),
+                           ("每小时", "hourly"), ("cron 表达式", "cron")):
+            self._sched.addItem(label, val)
+        r1.addWidget(self._sched, 1)
+        self._time = QLineEdit("09:00")
+        self._time.setFixedHeight(32)
+        self._time.setFixedWidth(64)
+        self._time.setToolTip("HH:MM")
+        r1.addWidget(self._time)
+        self._days = QLineEdit("1,2,3,4,5")
+        self._days.setFixedHeight(32)
+        self._days.setFixedWidth(86)
+        self._days.setToolTip("每周：1=周一 … 7=周日，逗号分隔；cron：直接填 5 段表达式（如 30 9 * * 1-5）")
+        r1.addWidget(self._days)
+        fv.addLayout(r1)
+        self._prompt = QPlainTextEdit()
+        self._prompt.setPlaceholderText("提示词（交给工作台 Agent 执行的完整指令）")
+        self._prompt.setFixedHeight(64)
+        fv.addWidget(self._prompt)
+        r2 = QHBoxLayout()
+        r2.setSpacing(8)
+        self._precheck = QLineEdit()
+        self._precheck.setPlaceholderText("可选 precheck 命令（退出码非 0 则跳过本次；立即运行会绕过）")
+        self._precheck.setFixedHeight(32)
+        r2.addWidget(self._precheck, 1)
+        b_add = _btn("添加并启用", "primary", small=True)
+        b_add.clicked.connect(self._on_add)
+        r2.addWidget(b_add)
+        fv.addLayout(r2)
+        lay.addWidget(form)
+        # 列表
+        self._list_host = QWidget()
+        self._list_host.setStyleSheet("background: transparent;")
+        self._list_box = QVBoxLayout(self._list_host)
+        self._list_box.setContentsMargins(0, 4, 0, 4)
+        self._list_box.setSpacing(6)
+        self._list_box.setAlignment(Qt.AlignTop)
+        lay.addWidget(_scroll(self._list_host), 1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        b_close = _btn("关闭", "ghost", small=True)
+        b_close.clicked.connect(self.accept)
+        row.addWidget(b_close)
+        lay.addLayout(row)
+        self._refresh()
+
+    def _on_add(self) -> None:
+        name = self._name.text().strip()
+        prompt = self._prompt.toPlainText().strip()
+        if not name or not prompt:
+            dialogs.info(self, "无法添加", "请填写名称和提示词。")
+            return
+        sched = str(self._sched.currentData() or "daily")
+        schedule = self._days.text().strip() if sched == "cron" else sched
+        try:
+            self._svc.create(
+                name, prompt, schedule=schedule, time_of_day=self._time.text().strip() or "09:00",
+                weekdays=self._days.text().strip() or "1,2,3,4,5",
+                workspace_id=str(self._ws.currentData() or ""), precheck=self._precheck.text().strip(),
+                enabled=True,
+            )
+        except Exception as e:  # noqa: BLE001
+            dialogs.info(self, "添加失败", f"{type(e).__name__}: {e}")
+            return
+        self._name.clear()
+        self._prompt.clear()
+        self._precheck.clear()
+        self._refresh()
+
+    def _refresh(self) -> None:
+        self._clear()
+        items = self._svc.list()
+        if not items:
+            self._list_box.addWidget(_label("还没有定时任务。", 12, 400, T.SANS, T.MUTED))
+            return
+        import time
+
+        for a in items:
+            card = QFrame()
+            T.style(card, lambda w: f"QFrame {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE}; border-radius: 9px; }}")
+            h = QHBoxLayout(card)
+            h.setContentsMargins(10, 8, 10, 8)
+            h.setSpacing(8)
+            col = QVBoxLayout()
+            col.setSpacing(2)
+            state = "已启用" if a.get("enabled") else "已停用"
+            col.addWidget(_label(f"{a['name']}  ·  {a.get('schedule_text', '')}  ·  {state}", 13, 550, T.SANS, T.TEXT))
+            nxt = float(a.get("next_run_at") or 0)
+            sub = ""
+            if a.get("enabled") and nxt > 0:
+                sub = "下次：" + time.strftime("%m-%d %H:%M", time.localtime(nxt))
+            last = a.get("last_run")
+            if last:
+                sub += f"  ·  上次：{last.get('status')} {str(last.get('detail') or '')[:30]}"
+            if sub:
+                col.addWidget(_label(sub, 11, 400, T.MONO, T.TEXT_3, wrap=True))
+            h.addLayout(col, 1)
+            aid = a["id"]
+            b_run = _btn("立即运行", "ghost", small=True)
+            b_run.clicked.connect(lambda _=False, i=aid: (self._svc.run_now(i), self._refresh_later()))
+            b_toggle = _btn("停用" if a.get("enabled") else "启用", "ghost", small=True)
+            b_toggle.clicked.connect(lambda _=False, i=aid, en=bool(a.get("enabled")): (
+                self._svc.update(i, enabled=not en), self._refresh()))
+            b_del = _btn("删除", "ghost", small=True)
+            b_del.clicked.connect(lambda _=False, i=aid: (self._svc.delete(i), self._refresh()))
+            for b in (b_run, b_toggle, b_del):
+                h.addWidget(b)
+            self._list_box.addWidget(card)
+
+    def _refresh_later(self) -> None:
+        QTimer.singleShot(800, self._refresh)
+
+    def _clear(self) -> None:
+        while self._list_box.count():
+            it = self._list_box.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()

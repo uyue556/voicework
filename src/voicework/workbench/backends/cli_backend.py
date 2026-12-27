@@ -38,6 +38,10 @@ class CliBackend(AgentBackend):
         args = build_args(self.profile, prompt, model)
         env = os.environ.copy()
         env.update(self.profile.env)
+        try:
+            env.update(getattr(self, "extra_env", None) or {})
+        except Exception:  # noqa: BLE001
+            pass
         # 非交互模板的 prompt 已通过参数传入：stdin 直接给 DEVNULL，避免 claude 等 CLI 等待 stdin 3 秒
         stdin = asyncio.subprocess.PIPE if self.profile.terminal_only else asyncio.subprocess.DEVNULL
         try:

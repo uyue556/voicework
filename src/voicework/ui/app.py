@@ -12,11 +12,11 @@ import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 from ..agent.events import EventBus
-from ..hotkey import GlobalEscHotkey, GlobalHotkey
+from ..hotkey import GlobalEscHotkey, GlobalHoldHotkey, GlobalHotkey
 from ..settings import load_settings
 from ..single_instance import SingleInstanceGuard
 from . import theme as T
@@ -25,6 +25,14 @@ from .controller import HudController
 from .hud import HudWindow
 from .main_window import MainWindow
 from .tray import TrayIcon
+
+
+class _ServiceBridge(QObject):
+    """后台线程 → Qt 主线程的信号桥（通知变化 / 新通知 / 用量刷新）。"""
+
+    notifyChanged = Signal()
+    notified = Signal(object)
+    usageReady = Signal(object)
 
 
 class VoiceworkApp:
@@ -93,6 +101,61 @@ class VoiceworkApp:
         except Exception:  # noqa: BLE001
             pass
 
+        # 通知中心 / Hook 服务 / 定时自动化 / 用量（非自检模式、工作台可用时）
+        self._notify_center = None
+        self._hook_server = None
+        self._automation_service = None
+        self._usage_service = None
+        self._usage_alerted = False
+        self._svc_bridge = _ServiceBridge()
+        self._svc_bridge.notifyChanged.connect(self._on_notifications_changed)
+        self._svc_bridge.notified.connect(self._on_notification)
+        self._svc_bridge.usageReady.connect(self._on_usage_ready)
+        if not self._self_test and self._workbench_store is not None and self._workbench_orch is not None:
+            try:
+                from ..notifications import NotificationCenter
+
+                self._notify_center = NotificationCenter(
+                    self._workbench_store, self._settings,
+                    on_change=self._svc_bridge.notifyChanged.emit,
+                    on_notify=self._svc_bridge.notified.emit,
+                )
+                self._workbench_orch.add_listener(self._notify_center.handle_event)
+            except Exception:  # noqa: BLE001
+                self._notify_center = None
+            try:
+                from ..agents import hooks as hook_mod
+
+                hooks_cfg = self._settings.get("hooks") or {}
+                if bool(hooks_cfg.get("enabled", True)):
+                    token = hook_mod.load_or_create_token()
+                    srv = hook_mod.HookServer(
+                        token, port=int(hooks_cfg.get("port", hook_mod.DEFAULT_PORT) or hook_mod.DEFAULT_PORT),
+                        approve_tools=bool(hooks_cfg.get("approve_tools", False)),
+                    )
+                    srv.start()
+                    self._workbench_orch.attach_hook_server(srv)
+                    self._hook_server = srv
+                    self._write_boot(f"Hook 服务已启动：127.0.0.1:{srv.port}")
+            except Exception as e:  # noqa: BLE001
+                self._write_boot(f"Hook 服务启动失败: {type(e).__name__}: {e}")
+            try:
+                from ..workbench.usage import UsageService
+
+                self._usage_service = UsageService(self._settings, self._workbench_store)
+                QTimer.singleShot(2500, self._refresh_usage)
+            except Exception:  # noqa: BLE001
+                self._usage_service = None
+            try:
+                from ..workbench.automations import AutomationService
+
+                auto_cfg = self._settings.get("automations") or {}
+                if bool(auto_cfg.get("enabled", True)):
+                    self._automation_service = AutomationService(self._workbench_store, self._workbench_orch, self._settings)
+                    self._automation_service.start()
+            except Exception:  # noqa: BLE001
+                self._automation_service = None
+
         self._hud = HudWindow()
         self._bridge = EventBridge(self._bus, self._hud)
         self._controller = HudController(self._hud)
@@ -103,13 +166,27 @@ class VoiceworkApp:
 
         # 全局热键（后台线程 GetMessage 循环，不阻塞主线程）；读 hotkey.speak，非法值回退默认
         hotkey_spec = str((self._settings.get("hotkey") or {}).get("speak") or "Ctrl+Alt+Space").strip()
+        hotkey_mode = str((self._settings.get("hotkey") or {}).get("mode") or "tap").strip().lower()
+        self._hotkey = None
         try:
-            self._hotkey = GlobalHotkey(hotkey_spec or "Ctrl+Alt+Space")
+            parse_spec = hotkey_spec or "Ctrl+Alt+Space"
+            if hotkey_mode == "hold":
+                hold = GlobalHoldHotkey(parse_spec)
+                if hold.start():
+                    self._hotkey = hold
+                    self._hotkey.pressed.connect(self.start_listening)
+                    self._hotkey.released.connect(self._finish_listening)
+            if self._hotkey is None:
+                self._hotkey = GlobalHotkey(parse_spec)
+                hotkey_mode = "tap"
         except ValueError:
             hotkey_spec = "Ctrl+Alt+Space"
+            hotkey_mode = "tap"
             self._hotkey = GlobalHotkey(hotkey_spec)
         self._hotkey_spec = hotkey_spec
-        self._hotkey.pressed.connect(self.start_listening)
+        self._hotkey_mode = hotkey_mode
+        if hotkey_mode != "hold":
+            self._hotkey.pressed.connect(self.start_listening)
         self._hotkey.start()
 
         # 全局 Esc：只在语音 / 任务活动期间注册，空闲即注销（不抢占其它程序的 Esc）
@@ -177,6 +254,16 @@ class VoiceworkApp:
     def _wire_main_window(self, mw) -> None:
         if self._workbench_bridge is not None:
             self._workbench_bridge.eventReceived.connect(mw._workbench_page.on_orchestrator_event)
+        if getattr(self, "_notify_center", None) is not None:
+            try:
+                mw._workbench_page.set_notification_center(self._notify_center)
+            except Exception:  # noqa: BLE001
+                pass
+        if getattr(self, "_automation_service", None) is not None:
+            try:
+                mw._workbench_page.set_automation_service(self._automation_service)
+            except Exception:  # noqa: BLE001
+                pass
         mw.set_close_to_tray(bool(self._settings.get("ui", {}).get("close_to_tray", True)))
         mw._chat.submitted.connect(self._on_chat_submit)
         mw.listenRequested.connect(self.start_listening)
@@ -655,6 +742,19 @@ class VoiceworkApp:
                 self._workbench_orch.update_settings(self._settings)
             except Exception:  # noqa: BLE001
                 pass
+        for _name in ("_notify_center", "_automation_service", "_usage_service"):
+            svc = getattr(self, _name, None)
+            if svc is not None:
+                try:
+                    svc.update_settings(self._settings)
+                except Exception:  # noqa: BLE001
+                    pass
+        _hook_srv = getattr(self, "_hook_server", None)
+        if _hook_srv is not None:
+            try:
+                _hook_srv.approve_tools = bool((self._settings.get("hooks") or {}).get("approve_tools", False))
+            except Exception:  # noqa: BLE001
+                pass
         if self._runtime is not None:
             try:
                 self._runtime.close()
@@ -771,6 +871,84 @@ class VoiceworkApp:
             pass
 
     # ── 语音运行时 ──────────────────────────────────────────────
+    # ── 通知 / 用量 / 工作台语音审批 ────────────────────────────
+    def _on_notifications_changed(self) -> None:
+        mw = self._main_window
+        if mw is not None:
+            try:
+                mw._workbench_page.refresh_notifications()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _on_notification(self, rec: dict) -> None:
+        """新通知：桌面气泡 + 可选语音播报（被静音的工作区只记未读）。"""
+        if not isinstance(rec, dict) or rec.get("muted"):
+            return
+        cfg = self._settings.get("notifications") or {}
+        if not bool(cfg.get("enabled", True)):
+            return
+        level = str(rec.get("level") or "done")
+        title = str(rec.get("title") or "voicework")
+        text = str(rec.get("text") or "")
+        label = {"needs_input": "需要你处理", "done": "已完成", "failed": "执行失败"}.get(level, level)
+        try:
+            self._tray.showMessage(f"{title} · {label}", text[:180], self._tray.icon(), 6000)
+        except Exception:  # noqa: BLE001
+            pass
+        if not bool(cfg.get("voice", True)):
+            return
+        phrase = {
+            "needs_input": f"{title} 需要你处理。{text[:60]}",
+            "done": f"{title} 已完成",
+            "failed": f"{title} 执行失败",
+        }.get(level)
+        if not phrase:
+            return
+        try:
+            rt = self._get_runtime()
+            rt.speak_text(phrase)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _refresh_usage(self) -> None:
+        svc = self._usage_service
+        if svc is None:
+            return
+        svc.refresh_async(on_done=lambda res: self._svc_bridge.usageReady.emit(res))
+
+    def _on_usage_ready(self, res: dict) -> None:
+        svc = self._usage_service
+        if svc is None:
+            return
+        mw = self._main_window
+        if mw is not None:
+            try:
+                mw._workbench_page.set_usage_summary(svc.summary())
+            except Exception:  # noqa: BLE001
+                pass
+        alert = svc.alert_text()
+        if alert and not self._usage_alerted:
+            self._usage_alerted = True
+            try:
+                self._tray.showMessage("余额提醒", alert, self._tray.icon(), 8000)
+                self._get_runtime().speak_text(alert)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _answer_workbench_confirm(self, approved: bool) -> None:
+        """语音「确认 / 取消」→ 工作台当前待审批的 Hook/权限请求。"""
+        mw = self._main_window
+        if mw is None:
+            return
+        page = getattr(mw, "_workbench_page", None)
+        if page is None:
+            return
+        try:
+            if getattr(page, "_pending_perm_id", ""):
+                page._answer_permission("once" if approved else "reject")
+        except Exception:  # noqa: BLE001
+            pass
+
     def _get_runtime(self):
         if self._runtime is None:
             from ..agent.runtime import AgentRuntime
@@ -778,6 +956,7 @@ class VoiceworkApp:
 
             self._runtime = AgentRuntime(self._settings, self._bus)
             self._runtime.set_level_callback(self._hud.push_level)
+            self._runtime.on_workbench_confirm = self._answer_workbench_confirm
             try:
                 self._runtime.set_prefs(normalize_prefs(self._current_prefs, self._settings))
             except Exception:  # noqa: BLE001
@@ -798,6 +977,11 @@ class VoiceworkApp:
         if self._runtime is not None:
             self._runtime.cancel()
 
+    def _finish_listening(self) -> None:
+        """按住说话热键松开：结束录音并提交（不取消）。"""
+        if self._runtime is not None:
+            self._runtime.finish_listening()
+
     def _on_confirm_answered(self, approved: bool) -> None:
         """HUD 确认卡片按钮 → 回传 opencode 权限决定。"""
         self._hud.hide_confirm()
@@ -811,6 +995,16 @@ class VoiceworkApp:
         if self._runtime is not None:
             try:
                 self._runtime.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if getattr(self, "_hook_server", None) is not None:
+            try:
+                self._hook_server.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        if getattr(self, "_automation_service", None) is not None:
+            try:
+                self._automation_service.stop()
             except Exception:  # noqa: BLE001
                 pass
         if self._workbench_orch is not None:

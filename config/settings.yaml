@@ -19,6 +19,12 @@ asr:
   bits: 16
   channel: 1
   packet_ms: 200                   # 每包音频时长，bigmodel_async 建议 200ms
+  input_device: ""                 # 麦克风设备编号；留空=系统默认（设置→语音与路由 可选）
+  silence_stop_s: 30               # 已开口后连续静音超过 N 秒自动结束聆听（0=关闭）
+  silence_threshold: 0.012         # 静音判定 RMS 阈值（0..1）
+  hotwords: ""                     # 热词（逗号/换行分隔）：规范写法（voice work→voicework）或 "错=>对"
+  filler_words: true               # 过滤口头禅（嗯/呃/那个/um…）
+  filler_word_list: []             # 自定义口头禅列表；留空用内置表
 
 llm:
   provider: deepseek
@@ -58,6 +64,29 @@ tts:
 # 语音热键
 hotkey:
   speak: Ctrl+Alt+Space            # 全局热键：按下开始聆听
+  mode: tap                        # tap（按一下开始/再按停止）| hold（按住说话，松开提交）
+
+# 通知中心：任务「需要你 / 已完成 / 失败」 → 托盘气泡 + 可选语音播报
+notifications:
+  enabled: true
+  voice: true                      # 用 TTS 主动播报一句通知
+  muted_workspaces: []             # 静音的工作区 id（界面通知菜单可切换）
+
+# Agent Hooks：本机回环服务，接收 Claude Code 等 CLI Agent 的状态与审批请求
+hooks:
+  enabled: true
+  port: 18765
+  approve_tools: false             # true = PreToolUse 交由 HUD/语音确认（接管终端审批）
+
+# 用量与余额
+usage:
+  low_balance_threshold: 10        # DeepSeek 余额低于该值提醒（CNY）
+
+# 定时自动化
+automations:
+  enabled: true
+  tick_s: 15                       # 调度检查间隔（秒）
+  missed_grace_minutes: 120        # 错过运行窗口超过该分钟数则跳过本次
 
 # 界面行为
 ui:
@@ -103,6 +132,12 @@ workbench:
   auto_create_worktree: true       # 非 git 仓库自动降级为不建 worktree
   default_cwd: ""                  # 新建工作区时预填目录（留空 = 用户主目录）
   cli_timeout_s: 600               # CLI 后端单次任务超时秒数（超时会终止子进程并标记失败）
+  shared_directories: []           # 额外共享目录（相对仓库根、需被 gitignore），如 [node_modules, .cache]
+  cleanup:                         # 工作树清理规则（工作台「清理」按钮先预览再执行）
+    enabled: false                 # 预留：定时自动清理开关
+    statuses: [done, cancelled]    # 仅这些状态的任务纳入清理
+    older_than_days: 7             # 最近更新距今超过 N 天
+    keep_dirty: true               # 有未提交改动则跳过
   cli_profiles: {}                 # 可选：覆写/新增 CLI 后端命令模板，支持：
   #   command / args_template（占位 {prompt}、{model_args}）
   #   model_args_template: ["--model", "{model}"]   # 模型非空时展开 {model_args}

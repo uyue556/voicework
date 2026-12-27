@@ -216,6 +216,11 @@ class Sidebar(QFrame):
         self._btn_workbench.clicked.connect(lambda: self.pageRequested.emit("workbench"))
         root.addWidget(self._btn_workbench)
         self._page_btns["workbench"] = self._btn_workbench
+        for _key, _icon, _text in (("mcp", "plug", "MCP"), ("skills", "spark", "技能"), ("plugins", "board", "插件")):
+            _b = SidebarButton(_icon, _text, checkable=True)
+            _b.clicked.connect(lambda _=False, k=_key: self.pageRequested.emit(k))
+            root.addWidget(_b)
+            self._page_btns[_key] = _b
 
         # ── 最近对话 ──
         self._sec_label = QLabel("最近对话")

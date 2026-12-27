@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from . import git_ops
 from . import models as M
+from . import worktree_setup
 from .backends import BackendRunResult, create_backend
 
 
@@ -61,6 +62,36 @@ class WorkbenchOrchestrator:
         self._deleting: set[str] = set()
         self._retracting: set[str] = set()
         self._stopping = False
+        self.hook_server = None  # agents.hooks.HookServer（由 app 注入）
+
+    def attach_hook_server(self, server) -> None:
+        self.hook_server = server
+        if server is not None:
+            server.on_event = self._on_hook_event
+
+    def _on_hook_event(self, task_id: str, _kind: str, info: dict[str, Any]) -> None:
+        """Hook 服务线程回调：把外部 agent 状态映射进任务时间线。"""
+        task = self._store.get_task(task_id)
+        if task is None:
+            return
+        state = str(info.get("state") or "")
+        base = {"state": state, "message": info.get("message") or "", "tool": info.get("tool") or "",
+                "agent": info.get("agent") or "", "blocked_kind": info.get("blocked_kind") or "",
+                "request_id": info.get("request_id") or "", "source": "hook"}
+        if state == "blocked":
+            self._store.update_task(task_id, status=M.NEEDS_INPUT)
+            self._emit(task_id, M.EV_CONFIRM, {
+                "id": info.get("request_id") or "", "message": info.get("message") or "Agent 在等你确认",
+                "source": "hook", "agent": info.get("agent") or "", "tool": info.get("tool") or "",
+                "blocked_kind": info.get("blocked_kind") or "",
+            })
+            self._emit(task_id, M.EV_STATE, {"state": M.NEEDS_INPUT})
+            return
+        if state == "working" and task.status == M.NEEDS_INPUT:
+            self._store.update_task(task_id, status=M.RUNNING)
+            self._emit(task_id, M.EV_STATE, {"state": M.RUNNING})
+        if state in ("working", "done", "error"):
+            self._emit(task_id, M.EV_HOOK_STATUS, base)
 
     # ── 生命周期 ────────────────────────────────────────────────
     def add_listener(self, fn: Callable[[str, str, dict[str, Any]], None]) -> None:
@@ -170,13 +201,14 @@ class WorkbenchOrchestrator:
 
     # ── 公开任务 API（线程安全）──────────────────────────────────
     def create_task(self, workspace_id: str, title: str, prompt: str, agent_key: str = "",
-                    parent_id: str = "", priority: int = 0, model: str = ""):
+                    parent_id: str = "", priority: int = 0, model: str = "", base_ref: str = ""):
         ws = self._store.get_workspace(workspace_id)
         if ws is None:
             raise ValueError("工作区不存在")
         key = (agent_key or "").strip() or ws.default_agent or str(self._wb().get("default_agent") or "opencode")
         task = self._store.create_task(
             workspace_id, title, prompt, key, parent_id=parent_id, priority=priority, model=model or "",
+            base_ref=base_ref or "",
         )
         self._emit(task.id, M.EV_STATE, {"state": M.QUEUED})
         self._schedule_pump()
@@ -406,6 +438,10 @@ class WorkbenchOrchestrator:
             atask.add_done_callback(lambda _t: self._schedule_pump())
 
     async def _prepare_worktree(self, task):
+        """在工作线程里创建 worktree 并铺设共享/拷贝文件，期间推送进度事件。"""
+        return await asyncio.to_thread(self._prepare_worktree_sync, task)
+
+    def _prepare_worktree_sync(self, task):
         ws = self._store.get_workspace(task.workspace_id)
         if ws is None:
             raise RuntimeError("工作区不存在")
@@ -418,7 +454,7 @@ class WorkbenchOrchestrator:
         wt = self._store.get_worktree_for_task(task.id)
         if wt is not None and Path(wt.path).is_dir():
             return wt.id, wt.path
-        base = ws.branch_base or git_ops.base_ref(ws.repo_path)
+        base = (getattr(task, "base_ref", "") or "").strip() or ws.branch_base or git_ops.base_ref(ws.repo_path)
         prefix = str(wb.get("branch_prefix") or "voicework/")
         branch = f"{prefix}{task.id[:8]}"
         root = wb.get("worktree_root") or ""
@@ -429,10 +465,37 @@ class WorkbenchOrchestrator:
 
             root_path = DATA_DIR / "worktrees"
         wt_path = root_path / task.id
+        self._emit(task.id, M.EV_WORKTREE_PROGRESS, {"stage": "creating", "text": f"正在创建 worktree（基于 {base}）…"})
         git_ops.create_worktree(ws.repo_path, wt_path, branch, base)
+        try:
+            shared = wb.get("shared_directories") or []
+            if isinstance(shared, str):
+                shared = [s.strip() for s in shared.split(",") if s.strip()]
+            setup = worktree_setup.apply_worktree_setup(ws.repo_path, wt_path, extra_shared=shared)
+            n_copy, n_link = len(setup.get("copied") or []), len(setup.get("linked") or [])
+            if n_copy or n_link or setup.get("errors"):
+                self._emit(task.id, M.EV_WORKTREE_PROGRESS, {
+                    "stage": "setup",
+                    "text": f"已应用 worktree 初始化：拷贝 {n_copy} 项，共享 {n_link} 项"
+                            + (f"，{len(setup['errors'])} 项失败" if setup.get("errors") else ""),
+                    "summary": setup,
+                })
+        except Exception as e:  # noqa: BLE001
+            self._emit(task.id, M.EV_WORKTREE_PROGRESS, {"stage": "setup", "text": f"worktree 初始化设置失败：{e}"})
         wt = self._store.add_worktree(ws.id, task.id, str(wt_path), branch, base)
         self._store.update_task(task.id, worktree_id=wt.id)
+        self._emit(task.id, M.EV_WORKTREE_PROGRESS, {"stage": "ready", "text": f"worktree 就绪：{branch}"})
         return wt.id, wt.path
+
+    def _compose_prompt(self, task) -> str:
+        """把工作区长期记忆作为参考前置到任务提示词（不改动任务记录里的原始 prompt）。"""
+        try:
+            mem = (self._store.get_memory(task.workspace_id) or "").strip()
+        except Exception:  # noqa: BLE001
+            mem = ""
+        if not mem:
+            return task.prompt
+        return f"## 项目长期记忆（由 voicework 维护，仅供参考）\n{mem}\n\n## 任务\n{task.prompt}"
 
     async def _run_task(self, task_id: str) -> None:
         store = self._store
@@ -460,13 +523,23 @@ class WorkbenchOrchestrator:
             self._emit(task_id, M.EV_STATE, {"state": M.RUNNING, "model": effective_model})
             self._emit(task_id, M.EV_USER_TEXT, {"text": task.prompt})
             backend = self._backend_factory(agent_key, self._settings)
+            extra = {"VOICEWORK_TASK_ID": task_id}
+            try:
+                if self.hook_server is not None and hasattr(self.hook_server, "hook_url"):
+                    extra["VOICEWORK_HOOK_URL"] = self.hook_server.hook_url(agent_key)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                backend.extra_env = extra
+            except Exception:  # noqa: BLE001
+                pass
             self._backends[task_id] = backend
 
             def _on_event(kind: str, payload: dict[str, Any]) -> None:
                 self._handle_backend_event(task_id, kind, payload)
 
             result = await backend.start(
-                task.prompt, cwd, session_id=session_id, model=effective_model, on_event=_on_event,
+                self._compose_prompt(task), cwd, session_id=session_id, model=effective_model, on_event=_on_event,
             )
         except asyncio.CancelledError:
             result = BackendRunResult("cancelled")
@@ -544,6 +617,12 @@ class WorkbenchOrchestrator:
         if backend is not None:
             try:
                 await backend.answer_permission(request_id, decision)
+            except Exception:  # noqa: BLE001
+                pass
+        # Hook 服务里阻塞等待的请求：用语音/HUD 的决定放行
+        if self.hook_server is not None and request_id:
+            try:
+                self.hook_server.resolve(request_id, decision in ("once", "always", "allow"))
             except Exception:  # noqa: BLE001
                 pass
         task = self._store.get_task(task_id)

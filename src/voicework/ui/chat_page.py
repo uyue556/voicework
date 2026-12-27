@@ -296,6 +296,9 @@ class ChatPage(QWidget):
         self._chat_model_options: list[dict[str, str]] = []
         self._agent_model_options: list[dict[str, str]] = []
         self._agent_model_hint: str = ""
+        self._model_picker = None
+        self._model_tab = "chat"
+        self._model_recent: list[str] | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -547,13 +550,71 @@ class ChatPage(QWidget):
 
     def _open_prefs_menu(self, kind: str) -> None:
         self.prefsMenuOpening.emit(kind)  # 让 app 同步刷新候选项（工作区 / 模型列表）
+        if kind == "model":
+            self._open_model_picker()
+            return
         menu = QMenu(self)
         if kind == "workspace":
             self._build_workspace_menu(menu)
         elif kind == "route":
             self._build_route_menu(menu)
-        elif kind == "model":
-            self._build_model_menu(menu)
+
+    # ── 模型选择面板（可搜索 Popover）───────────────────────────
+    @staticmethod
+    def _recent_path():
+        from ..settings import DATA_DIR
+
+        return DATA_DIR / "model_recents.json"
+
+    def _get_recent(self) -> list[str]:
+        if self._model_recent is None:
+            from .model_picker import load_recent
+
+            self._model_recent = load_recent(self._recent_path())
+        return list(self._model_recent)
+
+    def _remember_agent_model(self, value: str) -> None:
+        from .model_picker import push_recent, save_recent
+
+        cur = self._get_recent()
+        new = push_recent(cur, value)
+        if new != cur:
+            self._model_recent = new
+            save_recent(self._recent_path(), new)
+
+    def _open_model_picker(self) -> None:
+        from .model_picker import ModelPickerPopup
+
+        old = self._model_picker
+        if old is not None:
+            try:
+                old.close()
+                old.deleteLater()
+            except Exception:  # noqa: BLE001
+                pass
+        pop = ModelPickerPopup(
+            self,
+            chat_options=self._chat_model_options,
+            agent_options=self._agent_model_options,
+            current_chat=self._prefs.get("chat_model", ""),
+            current_agent=self._prefs.get("agent_model", ""),
+            agent_hint=self._agent_model_hint,
+            recent=self._get_recent(),
+            tab=self._model_tab,
+        )
+        pop.chosen.connect(self._on_model_picked)
+        pop.manageRequested.connect(self.modelsManageRequested.emit)
+        self._model_picker = pop
+        pop.show_for(self.composer._model)
+
+    def _on_model_picked(self, kind: str, value: str) -> None:
+        self._model_tab = "agent" if kind == "agent" else "chat"
+        if kind == "chat":
+            self._apply_pref("chat_model", value)
+        elif kind == "agent":
+            if value:
+                self._remember_agent_model(value)
+            self._apply_pref("agent_model", value)
 
     def _build_workspace_menu(self, menu: QMenu) -> None:
         current = self._prefs.get("workspace", "")

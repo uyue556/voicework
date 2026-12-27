@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -92,6 +93,49 @@ def _primary_btn(text: str, height: int = 32) -> QPushButton:
             f"QPushButton:disabled {{ background: transparent; color: {T.TEXT_3}; border: 1px solid {T.LINE}; }}"
         ),
     )
+    return b
+
+
+def _agent_action_btn(text: str, variant: str = "disabled") -> QPushButton:
+    """Agent 接入页行尾按钮（方案 B）：接入 / 移除同款 72×32 描边按钮，仅悬停反馈不同。
+
+    - connect：悬停变深色实心（主操作引导）
+    - remove：悬停变警示红描边（破坏性操作提示）
+    - disabled：未安装 / 暂不支持，统一浅描边禁用态
+    """
+    b = QPushButton(text)
+    b.setFocusPolicy(Qt.NoFocus)
+    b.setFixedSize(72, 32)
+    base = (
+        f"QPushButton {{ background: transparent; color: {T.TEXT}; border: 1px solid {T.LINE_STRONG}; "
+        f"border-radius: 9px; padding: 0; font-family: {T.SANS_QSS}; font-size: 12.5px; font-weight: 500; }}"
+    )
+    if variant == "connect":
+        b.setCursor(Qt.PointingHandCursor)
+        T.style(
+            b,
+            lambda w: base
+            + f"QPushButton:hover {{ background: {T.TEXT}; color: {T.BG}; border-color: {T.TEXT}; }}"
+            + f"QPushButton:pressed {{ background: {T.TEXT_2}; border-color: {T.TEXT_2}; }}",
+        )
+    elif variant == "remove":
+        b.setCursor(Qt.PointingHandCursor)
+        T.style(
+            b,
+            lambda w: base
+            + f"QPushButton:hover {{ background: transparent; color: {T.ERR}; border-color: {T.ERR}; }}"
+            + f"QPushButton:pressed {{ background: {T.BG_HOVER}; color: {T.ERR}; border-color: {T.ERR}; }}",
+        )
+    else:
+        b.setCursor(Qt.ArrowCursor)
+        b.setEnabled(False)
+        T.style(
+            b,
+            lambda w: (
+                f"QPushButton {{ background: transparent; color: {T.TEXT_3}; border: 1px solid {T.LINE}; "
+                f"border-radius: 9px; padding: 0; font-family: {T.SANS_QSS}; font-size: 12.5px; font-weight: 500; }}"
+            ),
+        )
     return b
 
 
@@ -377,6 +421,26 @@ class SettingsPage(QWidget):
             lay, "危险操作确认超时", "超时未答复按拒绝处理（秒）。",
             1, 120, int(sio.get_path(self._yaml, "safety.confirm_timeout_s", 8) or 8),
         )
+        self._group_label(lay, "语音输入")
+        self._add_field(lay, "hotkey.mode", "热键模式", "tap = 按一下开始聆听；hold = 按住说话、松开提交。", placeholder="tap")
+        self._add_mic_row(lay)
+        self._silence_stop = self._make_spin(
+            lay, "静音自动结束（秒）", "已开口后连续静音超过该秒数自动结束聆听；0 = 关闭。",
+            0, 300, int(sio.get_path(self._yaml, "asr.silence_stop_s", 30) or 0),
+        )
+        self._add_field(lay, "asr.hotwords", "识别热词", "逗号分隔；规范写法自动纠正常见变体，或用「错=>对」替换。", placeholder="voicework, PySide6, 某错词=>正确词")
+        self._filler_toggle = self._make_toggle(
+            lay, "过滤口头禅", "去掉独立成词的「嗯 / 呃 / 那个 / um…」，不误删正文。",
+            "asr.filler_words", bool(sio.get_path(self._yaml, "asr.filler_words", True)),
+        )
+        self._notify_toggle = self._make_toggle(
+            lay, "任务通知", "工作台任务「需要你 / 已完成 / 失败」时弹托盘气泡。",
+            "notifications.enabled", bool(sio.get_path(self._yaml, "notifications.enabled", True)),
+        )
+        self._notify_voice_toggle = self._make_toggle(
+            lay, "通知语音播报", "收到任务通知时用 TTS 主动播报一句（工作区静音时只记未读）。",
+            "notifications.voice", bool(sio.get_path(self._yaml, "notifications.voice", True)),
+        )
 
     # ── 模型服务 ────────────────────────────────────────────────
     def _build_models(self, lay: QVBoxLayout) -> None:
@@ -413,6 +477,28 @@ class SettingsPage(QWidget):
                            Pill("按需启动", "neutral"))
         self._add_info_row(lay, "MCP server", "向 Claude Code、opencode 等工具提供 voicework_status / list_agents / speak。",
                            self._code_chip("stdio"))
+        self._group_label(lay, "Agent Hooks（工作台状态与语音审批）")
+        self._add_info_row(lay, "Hook 回环服务", "接收 Claude Code 等 CLI Agent 的「执行中 / 需要批准 / 完成 / 出错」上报，"
+                           "映射到工作台时间线与通知中心。", self._code_chip("127.0.0.1"))
+        self._hook_approve_toggle = self._make_toggle(
+            lay, "接管工具审批", "开启后 Claude Code 的 PreToolUse 会等待 HUD / 语音「确认 / 取消」再放行；关闭时仅观察状态。",
+            "hooks.approve_tools", bool(sio.get_path(self._yaml, "hooks.approve_tools", False)),
+        )
+        hrow = QHBoxLayout()
+        hrow.setSpacing(8)
+        hrow.addStretch(1)
+        b_install = QPushButton("安装 Claude Code Hooks")
+        b_install.setCursor(Qt.PointingHandCursor)
+        b_install.clicked.connect(self._on_install_hooks)
+        b_uninstall = QPushButton("卸载 Hooks")
+        b_uninstall.setCursor(Qt.PointingHandCursor)
+        b_uninstall.clicked.connect(self._on_uninstall_hooks)
+        hrow.addWidget(b_install)
+        hrow.addWidget(b_uninstall)
+        wrap = QWidget()
+        wrap.setStyleSheet("background: transparent; border: none;")
+        wrap.setLayout(hrow)
+        lay.addWidget(wrap)
 
     # ── 关于 ────────────────────────────────────────────────────
     def _build_about(self, lay: QVBoxLayout) -> None:
@@ -423,6 +509,87 @@ class SettingsPage(QWidget):
         T.bind(self._about_theme_chip, lambda w: w.setText("当前 " + ("浅色" if T.current_mode() == "light" else "深色")))
         self._add_info_row(lay, "界面风格", "Codex 风格：中性表面、圆角卡片、浅色 / 深色双主题。",
                            self._about_theme_chip)
+
+    # ── 语音输入 / Hooks 辅助 ───────────────────────────────────
+    def _add_mic_row(self, lay: QVBoxLayout) -> None:
+        _row, h = self._row(lay)
+        h.addWidget(self._row_text("麦克风", "选择输入设备；设备被拔出或不可用时自动回退系统默认。"), 1)
+        self._mic_combo = QComboBox()
+        self._mic_combo.setFixedHeight(32)
+        self._mic_combo.setMinimumWidth(220)
+        self._mic_combo.setMaximumWidth(292)
+        T.style(
+            self._mic_combo,
+            lambda w: (
+                f"QComboBox {{ background: {T.BG_ELEV}; border: 1px solid {T.LINE_STRONG}; border-radius: 9px; "
+                f"padding: 0 10px; color: {T.TEXT}; font-size: 12.5px; }}"
+                f"QComboBox::drop-down {{ border: none; width: 22px; }}"
+            ),
+        )
+        self._mic_combo.currentIndexChanged.connect(self._on_mic_changed)
+        h.addWidget(self._mic_combo, 0, Qt.AlignVCenter)
+        b_ref = QPushButton("刷新")
+        b_ref.setCursor(Qt.PointingHandCursor)
+        b_ref.setFixedHeight(30)
+        b_ref.clicked.connect(self._reload_mics)
+        h.addWidget(b_ref, 0, Qt.AlignVCenter)
+        self._mic_combo.blockSignals(True)
+        self._reload_mics(emit=False)
+        saved = str(sio.get_path(self._yaml, "asr.input_device", "") or "").strip()
+        idx = self._mic_combo.findData(saved) if saved else 0
+        self._mic_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._mic_combo.blockSignals(False)
+
+    def _reload_mics(self, emit: bool = True) -> None:
+        from ..audio.mic import list_input_devices
+
+        cur = str(self._mic_combo.currentData() or "") if emit else str(sio.get_path(self._yaml, "asr.input_device", "") or "")
+        self._mic_combo.blockSignals(True)
+        self._mic_combo.clear()
+        self._mic_combo.addItem("系统默认设备", "")
+        for d in list_input_devices():
+            label = d["name"] + ("（默认）" if d.get("default") else "")
+            self._mic_combo.addItem(label, str(d["index"]))
+        idx = self._mic_combo.findData(cur)
+        self._mic_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self._mic_combo.blockSignals(False)
+
+    def _on_mic_changed(self, *_args) -> None:
+        if not self._loading:
+            self._auto_save()
+
+    def _hooks_url(self) -> str:
+        from ..agents import hooks as hook_mod
+
+        port = int(sio.get_path(self._yaml, "hooks.port", hook_mod.DEFAULT_PORT) or hook_mod.DEFAULT_PORT)
+        token = hook_mod.load_or_create_token()
+        return f"http://127.0.0.1:{port}/h/{token}/claude"
+
+    def _on_install_hooks(self) -> None:
+        from .. import dialogs as dlg
+        from ..agents import hooks as hook_mod
+
+        approve = bool(self._hook_approve_toggle.isChecked())
+        out = hook_mod.install_claude_hooks(self._hooks_url(), approve_tools=approve)
+        if not out.get("ok"):
+            dlg.info(self, "安装失败", str(out.get("error") or "未知错误"))
+            return
+        dlg.info(self, "已安装 Claude Code Hooks",
+                 f"已写入 {out.get('path')}\n新增 {out.get('added')} 个 hook 事件；原配置已备份：{out.get('backup') or '(无原配置)'}\n"
+                 "重启 Claude Code 后生效。若使用「接管工具审批」，请保持 voicework 正在运行。")
+
+    def _on_uninstall_hooks(self) -> None:
+        from .. import dialogs as dlg
+        from ..agents import hooks as hook_mod
+
+        if not dlg.ask_yes_no(self, "卸载 Claude Code Hooks", "从 ~/.claude/settings.json 移除 voicework 写入的 hooks？",
+                              yes_text="卸载", no_text="取消", default_yes=False):
+            return
+        out = hook_mod.uninstall_claude_hooks()
+        if not out.get("ok"):
+            dlg.info(self, "卸载失败", str(out.get("error") or "未知错误"))
+            return
+        dlg.info(self, "已卸载", f"已移除 {out.get('removed')} 条 voicework hook。")
 
     # ── 字段工厂 ────────────────────────────────────────────────
     @staticmethod
@@ -558,6 +725,19 @@ class SettingsPage(QWidget):
             self._close_to_tray.setChecked(bool(sio.get_path(self._yaml, "ui.close_to_tray", True)))
             self._show_on_start.setChecked(bool(sio.get_path(self._yaml, "ui.show_on_start", True)))
             self._tts_enabled.setChecked(bool(sio.get_path(self._yaml, "tts.enabled", True)))
+            try:
+                self._silence_stop.setValue(int(sio.get_path(self._yaml, "asr.silence_stop_s", 30) or 0))
+                self._filler_toggle.setChecked(bool(sio.get_path(self._yaml, "asr.filler_words", True)))
+                self._notify_toggle.setChecked(bool(sio.get_path(self._yaml, "notifications.enabled", True)))
+                self._notify_voice_toggle.setChecked(bool(sio.get_path(self._yaml, "notifications.voice", True)))
+                self._hook_approve_toggle.setChecked(bool(sio.get_path(self._yaml, "hooks.approve_tools", False)))
+                saved_dev = str(sio.get_path(self._yaml, "asr.input_device", "") or "").strip()
+                idx = self._mic_combo.findData(saved_dev) if saved_dev else 0
+                self._mic_combo.blockSignals(True)
+                self._mic_combo.setCurrentIndex(idx if idx >= 0 else 0)
+                self._mic_combo.blockSignals(False)
+            except Exception:  # noqa: BLE001
+                pass
             self._theme.set_value(T.normalize_mode(sio.get_path(self._yaml, "ui.theme", T.current_mode())))
             for key, le in self._secret_fields.items():
                 val = self._env.get(key, "")
@@ -613,6 +793,12 @@ class SettingsPage(QWidget):
         sio.set_path(self._yaml, "ui.show_on_start", bool(self._show_on_start.isChecked()))
         sio.set_path(self._yaml, "ui.theme", self._theme.value() or T.current_mode())
         sio.set_path(self._yaml, "tts.enabled", bool(self._tts_enabled.isChecked()))
+        sio.set_path(self._yaml, "asr.silence_stop_s", int(self._silence_stop.value()))
+        sio.set_path(self._yaml, "asr.filler_words", bool(self._filler_toggle.isChecked()))
+        sio.set_path(self._yaml, "asr.input_device", str(self._mic_combo.currentData() or ""))
+        sio.set_path(self._yaml, "notifications.enabled", bool(self._notify_toggle.isChecked()))
+        sio.set_path(self._yaml, "notifications.voice", bool(self._notify_voice_toggle.isChecked()))
+        sio.set_path(self._yaml, "hooks.approve_tools", bool(self._hook_approve_toggle.isChecked()))
         # 3) 根据预设/自定义同步 provider
         merged_env = dict(self._env)
         merged_env.update(env_updates)
@@ -735,6 +921,19 @@ class AboutPage(QWidget):
 
 
 # ══ Agent 接入页 ════════════════════════════════════════════════
+def sort_agent_infos(infos: list[Any]) -> list[Any]:
+    """Agent 接入页默认排序：已接入 voicework 的最前，其次已安装（可写入优先），未安装置底；同级保持原顺序。"""
+
+    def _tier(a: Any) -> int:
+        if getattr(a, "voicework_connected", False):
+            return 0
+        if getattr(a, "installed", False):
+            return 1 if getattr(a, "key", "") in SUPPORTED_MCP_AGENTS else 2
+        return 3
+
+    return [a for _, a in sorted(enumerate(infos), key=lambda p: (_tier(p[1]), p[0]))]
+
+
 class AgentsPage(QWidget):
     """本机 agent 接入管理：探测 + 状态 + 接入 voicework MCP（确认后写入，自动备份）。"""
 
@@ -814,6 +1013,8 @@ class AgentsPage(QWidget):
             self._list_box.addWidget(empty)
             return
 
+        # 已接入的 Agent 默认排前（仅调整展示顺序，不改动 infos 原列表）
+        infos = sort_agent_infos(infos)
         for i, a in enumerate(infos):
             row = QFrame()
             row.setObjectName("AgentRow")
@@ -855,18 +1056,15 @@ class AgentsPage(QWidget):
             h.addWidget(desc, 1, Qt.AlignVCenter)
 
             if not a.installed:
-                btn = _ghost_btn("未安装", 30)
-                btn.setEnabled(False)
+                btn = _agent_action_btn("未安装", "disabled")
             elif a.key not in SUPPORTED_MCP_AGENTS:
-                btn = _ghost_btn("暂不支持", 30)
-                btn.setEnabled(False)
+                btn = _agent_action_btn("暂不支持", "disabled")
+                btn.setToolTip("该 Agent 的 MCP 配置暂不支持自动写入")
             elif a.voicework_connected:
-                btn = _ghost_btn("移除", 30)
-                btn.setCursor(Qt.PointingHandCursor)
+                btn = _agent_action_btn("移除", "remove")
                 btn.clicked.connect(lambda _=False, key=a.key: self._toggle(key))
             else:
-                btn = _primary_btn("接入", 30)
-                btn.setCursor(Qt.PointingHandCursor)
+                btn = _agent_action_btn("接入", "connect")
                 btn.clicked.connect(lambda _=False, key=a.key: self._toggle(key))
             h.addWidget(btn, 0, Qt.AlignVCenter)
 

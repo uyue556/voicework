@@ -43,6 +43,7 @@ from .inspector import Inspector
 from .pages import AboutPage, AgentsPage, SettingsPage
 from .sidebar import Sidebar
 from .title_bar import WindowControls, hit_test_frameless, install_drag
+from .agent_assets_page import AgentAssetsPage
 from .workbench_page import WorkbenchPage
 
 APP_VERSION = "0.1.0"
@@ -111,10 +112,6 @@ class MainWindow(QMainWindow):
         tl.addWidget(self._tb_sub, 0, Qt.AlignVCenter)
         tl.addStretch(1)
 
-        self._theme_btn = IconButton("moon", tip="切换浅色 / 深色主题")
-        T.bind(self._theme_btn, lambda w: w.set_icon("moon" if T.current_mode() == "light" else "sun"))
-        self._theme_btn.clicked.connect(self._toggle_theme)
-        tl.addWidget(self._theme_btn, 0, Qt.AlignVCenter)
         self._insp_btn = IconButton("panel", tip="显示 / 隐藏右侧面板", checkable=True)
         self._insp_btn.setChecked(self._insp_open)
         self._insp_btn.clicked.connect(self._toggle_inspector_btn)
@@ -145,11 +142,18 @@ class MainWindow(QMainWindow):
         self._settings_page = SettingsPage(on_saved=self._on_settings_saved)
         self._settings_page.wizardRequested.connect(self._open_model_setup)
         self._about = AboutPage()
+        self._assets_pages = {
+            "mcp": AgentAssetsPage("mcp"),
+            "skills": AgentAssetsPage("skill"),
+            "plugins": AgentAssetsPage("plugin"),
+        }
         self._stack.addWidget(self._workbench_page)
         self._stack.addWidget(self._chat)
         self._stack.addWidget(self._agents_page)
         self._stack.addWidget(self._settings_page)
         self._stack.addWidget(self._about)
+        for _p in self._assets_pages.values():
+            self._stack.addWidget(_p)
 
         # ══ 右侧面板 ══
         self._inspector = Inspector(self._history)
@@ -213,7 +217,6 @@ class MainWindow(QMainWindow):
     def apply_theme(self) -> None:
         """按当前主题原地重算全部已登记样式并刷新自绘控件（不重建窗口）。"""
         T.retheme()
-        self._theme_btn.set_icon("moon" if T.current_mode() == "light" else "sun")
         self._style_scrollbars()
         try:
             from PySide6.QtWidgets import QToolTip
@@ -259,10 +262,15 @@ class MainWindow(QMainWindow):
 
     # ── 页面导航 ────────────────────────────────────────────────
     def show_page(self, name: str) -> None:
-        idx = {"workbench": 0, "chat": 1, "agents": 2, "settings": 3, "about": 4}.get(name, 0)
+        idx = {"workbench": 0, "chat": 1, "agents": 2, "settings": 3, "about": 4,
+               "mcp": 5, "skills": 6, "plugins": 7}.get(name, 0)
         self._stack.setCurrentIndex(idx)
         self._sidebar.set_active_page(name)
         self._sync_inspector()
+        if name in self._assets_pages:
+            page = self._assets_pages[name]
+            page.reload()
+            self._set_topbar({"mcp": "MCP", "skills": "技能", "plugins": "插件"}.get(name, name), "Agent 资产")
         if name == "workbench":
             self._workbench_page.reload()
             self._set_topbar("工作台", "多 Agent 编排")

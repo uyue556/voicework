@@ -49,7 +49,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     error TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
-    model TEXT NOT NULL DEFAULT ''
+    model TEXT NOT NULL DEFAULT '',
+    base_ref TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
@@ -80,6 +81,47 @@ CREATE TABLE IF NOT EXISTS annotations (
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL DEFAULT '',
+    workspace_id TEXT NOT NULL DEFAULT '',
+    level TEXT NOT NULL DEFAULT 'done',
+    title TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    ts REAL NOT NULL,
+    read INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS automations (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    schedule TEXT NOT NULL DEFAULT 'daily',
+    time_of_day TEXT NOT NULL DEFAULT '09:00',
+    weekdays TEXT NOT NULL DEFAULT '1,2,3,4,5',
+    workspace_id TEXT NOT NULL DEFAULT '',
+    agent_key TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    precheck TEXT NOT NULL DEFAULT '',
+    precheck_timeout INTEGER NOT NULL DEFAULT 60,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    last_run_at REAL NOT NULL DEFAULT 0,
+    next_run_at REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS automation_runs (
+    id TEXT PRIMARY KEY,
+    automation_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    started_at REAL NOT NULL,
+    ended_at REAL NOT NULL DEFAULT 0,
+    task_id TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS memories (
+    workspace_id TEXT PRIMARY KEY,
+    content TEXT NOT NULL DEFAULT '',
+    updated_at REAL NOT NULL DEFAULT 0
 );
 """
 
@@ -114,6 +156,7 @@ def _task(row: sqlite3.Row) -> Task:
         parent_id=row["parent_id"], priority=row["priority"], error=row["error"],
         created_at=row["created_at"], updated_at=row["updated_at"],
         model=row["model"] if "model" in row.keys() else "",
+        base_ref=row["base_ref"] if "base_ref" in row.keys() else "",
     )
 
 
@@ -159,6 +202,7 @@ class WorkbenchStore:
         """兼容旧库：缺列自动 ALTER TABLE 补列（不丢历史数据）。"""
         self._ensure_column("workspaces", "default_model", "default_model TEXT NOT NULL DEFAULT ''")
         self._ensure_column("tasks", "model", "model TEXT NOT NULL DEFAULT ''")
+        self._ensure_column("tasks", "base_ref", "base_ref TEXT NOT NULL DEFAULT ''")
 
     def _ensure_column(self, table: str, column: str, ddl: str) -> None:
         cols = {r["name"] for r in self._con.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -269,18 +313,18 @@ class WorkbenchStore:
 
     # ── tasks ───────────────────────────────────────────────────
     def create_task(self, workspace_id: str, title: str, prompt: str, agent_key: str,
-                    parent_id: str = "", priority: int = 0, model: str = "") -> Task:
+                    parent_id: str = "", priority: int = 0, model: str = "", base_ref: str = "") -> Task:
         now = _now()
         t = Task(id=_new_id(), workspace_id=workspace_id, title=title.strip() or prompt.strip()[:40] or "未命名任务",
                  prompt=prompt, agent_key=agent_key or "opencode", status=M.QUEUED,
                  parent_id=parent_id or "", priority=int(priority), created_at=now, updated_at=now,
-                 model=(model or "").strip())
+                 model=(model or "").strip(), base_ref=(base_ref or "").strip())
         with self._lock:
             self._con.execute(
                 "INSERT INTO tasks(id, workspace_id, title, prompt, agent_key, status, worktree_id, parent_id, "
-                "priority, error, created_at, updated_at, model) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "priority, error, created_at, updated_at, model, base_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (t.id, t.workspace_id, t.title, t.prompt, t.agent_key, t.status, t.worktree_id,
-                 t.parent_id, t.priority, t.error, t.created_at, t.updated_at, t.model),
+                 t.parent_id, t.priority, t.error, t.created_at, t.updated_at, t.model, t.base_ref),
             )
             self._con.commit()
         return t
@@ -322,7 +366,8 @@ class WorkbenchStore:
             return int(row["c"]) if row else 0
 
     def update_task(self, task_id: str, **fields: Any) -> Task | None:
-        allowed = {"title", "prompt", "agent_key", "status", "worktree_id", "parent_id", "priority", "error", "model"}
+        allowed = {"title", "prompt", "agent_key", "status", "worktree_id", "parent_id", "priority", "error", "model",
+                   "base_ref"}
         sets = {k: v for k, v in fields.items() if k in allowed}
         if sets:
             sets["updated_at"] = _now()
@@ -478,3 +523,140 @@ class WorkbenchStore:
             cur = self._con.execute("DELETE FROM annotations WHERE id=?", (int(annotation_id),))
             self._con.commit()
             return cur.rowcount > 0
+
+    # ── notifications ───────────────────────────────────────────
+    def add_notification(self, task_id: str, workspace_id: str, level: str, title: str, text: str) -> int:
+        with self._lock:
+            cur = self._con.execute(
+                "INSERT INTO notifications(task_id, workspace_id, level, title, text, ts, read) VALUES(?,?,?,?,?,?,0)",
+                (task_id or "", workspace_id or "", level or "done", title or "", text or "", _now()),
+            )
+            self._con.commit()
+            return int(cur.lastrowid)
+
+    def list_notifications(self, limit: int = 100, unread_only: bool = False) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM notifications"
+        if unread_only:
+            sql += " WHERE read=0"
+        sql += " ORDER BY id DESC LIMIT ?"
+        with self._lock:
+            rows = self._con.execute(sql, (int(limit),)).fetchall()
+            return [dict(r) for r in rows]
+
+    def unread_notification_count(self, workspace_id: str | None = None) -> int:
+        sql = "SELECT COUNT(*) AS c FROM notifications WHERE read=0"
+        args: list[Any] = []
+        if workspace_id:
+            sql += " AND workspace_id=?"
+            args.append(workspace_id)
+        with self._lock:
+            row = self._con.execute(sql, args).fetchone()
+            return int(row["c"]) if row else 0
+
+    def mark_notifications_read(self, ids: list[int] | None = None, task_id: str = "", all_: bool = False) -> int:
+        with self._lock:
+            if all_:
+                cur = self._con.execute("UPDATE notifications SET read=1 WHERE read=0")
+            elif ids:
+                q = ",".join("?" for _ in ids)
+                cur = self._con.execute(f"UPDATE notifications SET read=1 WHERE id IN ({q})", [int(i) for i in ids])
+            elif task_id:
+                cur = self._con.execute("UPDATE notifications SET read=1 WHERE task_id=?", (task_id,))
+            else:
+                return 0
+            self._con.commit()
+            return int(cur.rowcount or 0)
+
+    # ── automations ─────────────────────────────────────────────
+    def add_automation(self, name: str, prompt: str, schedule: str = "daily", time_of_day: str = "09:00",
+                       weekdays: str = "1,2,3,4,5", workspace_id: str = "", agent_key: str = "",
+                       model: str = "", precheck: str = "", precheck_timeout: int = 60,
+                       enabled: bool = False, next_run_at: float = 0.0) -> dict[str, Any]:
+        aid = _new_id()
+        now = _now()
+        with self._lock:
+            self._con.execute(
+                "INSERT INTO automations(id, name, prompt, schedule, time_of_day, weekdays, workspace_id, agent_key, "
+                "model, precheck, precheck_timeout, enabled, created_at, last_run_at, next_run_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (aid, name.strip() or "未命名自动化", prompt, schedule, time_of_day, weekdays, workspace_id,
+                 agent_key, model, precheck, int(precheck_timeout), 1 if enabled else 0, now, 0.0, float(next_run_at)),
+            )
+            self._con.commit()
+        return self.get_automation(aid) or {}
+
+    def get_automation(self, automation_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._con.execute("SELECT * FROM automations WHERE id=?", (automation_id,)).fetchone()
+            return dict(row) if row else None
+
+    def list_automations(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._con.execute("SELECT * FROM automations ORDER BY created_at DESC").fetchall()
+            return [dict(r) for r in rows]
+
+    def update_automation(self, automation_id: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {"name", "prompt", "schedule", "time_of_day", "weekdays", "workspace_id", "agent_key", "model",
+                   "precheck", "precheck_timeout", "enabled", "last_run_at", "next_run_at"}
+        sets = {k: v for k, v in fields.items() if k in allowed}
+        if "enabled" in sets:
+            sets["enabled"] = 1 if sets["enabled"] else 0
+        if sets:
+            with self._lock:
+                cols = ", ".join(f"{k}=?" for k in sets)
+                self._con.execute(f"UPDATE automations SET {cols} WHERE id=?", (*sets.values(), automation_id))
+                self._con.commit()
+        return self.get_automation(automation_id)
+
+    def delete_automation(self, automation_id: str) -> bool:
+        with self._lock:
+            self._con.execute("DELETE FROM automation_runs WHERE automation_id=?", (automation_id,))
+            cur = self._con.execute("DELETE FROM automations WHERE id=?", (automation_id,))
+            self._con.commit()
+            return int(cur.rowcount or 0) > 0
+
+    def add_automation_run(self, automation_id: str, status: str = "running", task_id: str = "",
+                           detail: str = "") -> dict[str, Any]:
+        rid = _new_id()
+        now = _now()
+        with self._lock:
+            self._con.execute(
+                "INSERT INTO automation_runs(id, automation_id, status, started_at, ended_at, task_id, detail) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (rid, automation_id, status, now, 0.0, task_id, detail),
+            )
+            self._con.commit()
+        return {"id": rid, "automation_id": automation_id, "status": status, "started_at": now, "ended_at": 0.0,
+                "task_id": task_id, "detail": detail}
+
+    def update_automation_run(self, run_id: str, **fields: Any) -> None:
+        allowed = {"status", "ended_at", "task_id", "detail"}
+        sets = {k: v for k, v in fields.items() if k in allowed}
+        if sets:
+            with self._lock:
+                cols = ", ".join(f"{k}=?" for k in sets)
+                self._con.execute(f"UPDATE automation_runs SET {cols} WHERE id=?", (*sets.values(), run_id))
+                self._con.commit()
+
+    def list_automation_runs(self, automation_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._con.execute(
+                "SELECT * FROM automation_runs WHERE automation_id=? ORDER BY started_at DESC LIMIT ?",
+                (automation_id, int(limit)),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ── long-term memory ────────────────────────────────────────
+    def get_memory(self, workspace_id: str) -> str:
+        with self._lock:
+            row = self._con.execute("SELECT content FROM memories WHERE workspace_id=?", (workspace_id,)).fetchone()
+            return str(row["content"]) if row else ""
+
+    def set_memory(self, workspace_id: str, content: str) -> None:
+        with self._lock:
+            self._con.execute(
+                "INSERT INTO memories(workspace_id, content, updated_at) VALUES(?,?,?) "
+                "ON CONFLICT(workspace_id) DO UPDATE SET content=excluded.content, updated_at=excluded.updated_at",
+                (workspace_id, content or "", _now()),
+            )
+            self._con.commit()

@@ -69,7 +69,7 @@ def test_settings_theme_segment_saves_to_yaml(temp_settings, qapp):
     assert page._theme.value() == "dark"
 
 
-def test_mainwindow_theme_button_writes_yaml_and_emits(temp_settings, qapp):
+def test_mainwindow_theme_toggle_writes_yaml_and_emits(temp_settings, qapp):
     from voicework.history import HistoryStore
     from voicework.ui import settings_io as sio
     from voicework.ui import theme as T
@@ -79,7 +79,7 @@ def test_mainwindow_theme_button_writes_yaml_and_emits(temp_settings, qapp):
     mw = MainWindow(history=HistoryStore(temp_settings / "history.jsonl"), page="chat")
     got: list[int] = []
     mw.settingsSaved.connect(lambda: got.append(1))
-    mw._theme_btn.click()
+    mw._toggle_theme()
     qapp.processEvents()
     raw = sio.load_yaml_raw(temp_settings / "config" / "settings.yaml")
     assert sio.get_path(raw, "ui.theme") == "dark"

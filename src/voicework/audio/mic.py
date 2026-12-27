@@ -20,13 +20,20 @@ BLOCK_FRAMES = SAMPLE_RATE * BLOCK_MS // 1000  # 1600 帧
 class MicRecorder:
     """启动一个后台线程从麦克风取 PCM，块通过 queue 交给消费者。"""
 
-    def __init__(self, sample_rate: int = SAMPLE_RATE, block_frames: int = BLOCK_FRAMES):
+    def __init__(self, sample_rate: int = SAMPLE_RATE, block_frames: int = BLOCK_FRAMES, device: int | None = None):
         self._rate = sample_rate
         self._block = block_frames
+        self._device = device
         self._q: "queue.Queue[bytes]" = queue.Queue(maxsize=200)
         self._stream = None
         self._lock = threading.Lock()
         self._on_level: Callable[[float], None] | None = None
+        self.device_fallback = False  # 指定设备不可用时是否已回退到系统默认
+        self.active_device: int | None = device
+
+    def set_device(self, device: int | None) -> None:
+        """切换输入设备（None/负数 = 系统默认）；下次 start() 生效。"""
+        self._device = device if isinstance(device, int) and device >= 0 else None
 
     def set_level_callback(self, cb: Callable[[float], None] | None) -> None:
         """每块音频算一次 RMS 音量（0..1），用于 HUD 波形。"""
@@ -56,13 +63,25 @@ class MicRecorder:
         with self._lock:
             if self._stream is not None:
                 return
-            self._stream = sd.InputStream(
+            self.device_fallback = False
+            kwargs = dict(
                 samplerate=self._rate,
                 channels=CHANNELS,
                 dtype="int16",
                 blocksize=self._block,
                 callback=self._callback,
             )
+            if self._device is not None:
+                try:
+                    self._stream = sd.InputStream(device=self._device, **kwargs)
+                    self.active_device = self._device
+                except Exception:  # noqa: BLE001
+                    # 设备被拔出/不可用：回退系统默认并标记，方便界面提示
+                    self.device_fallback = True
+                    self._stream = None
+                    self.active_device = None
+            if self._stream is None:
+                self._stream = sd.InputStream(**kwargs)
             self._stream.start()
 
     def stop(self) -> None:
@@ -94,3 +113,31 @@ class MicRecorder:
                 self._q.get_nowait()
             except queue.Empty:
                 return
+
+
+def list_input_devices() -> list[dict]:
+    """列出可用输入设备：[{index, name, default, channels}]；无 sounddevice 时返回空表。"""
+    try:
+        import sounddevice as sd
+
+        default_in = None
+        try:
+            default_in = int(sd.default.device[0])
+        except Exception:  # noqa: BLE001
+            default_in = None
+        out: list[dict] = []
+        for idx, d in enumerate(sd.query_devices()):
+            try:
+                if int(d.get("max_input_channels") or 0) <= 0:
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+            out.append({
+                "index": int(idx),
+                "name": str(d.get("name") or f"设备 {idx}"),
+                "default": idx == default_in,
+                "channels": int(d.get("max_input_channels") or 0),
+            })
+        return out
+    except Exception:  # noqa: BLE001
+        return []

@@ -111,7 +111,6 @@ def test_apply_theme_restyles_in_place_and_keeps_state(temp_settings, qapp):
         assert T.DARK["BG_ELEV"] in mw._chat.composer.styleSheet()
         assert T.DARK["BG_SIDEBAR"] in mw._sidebar.styleSheet()
         assert T.DARK["TEXT"] in mw._tb_title.styleSheet()
-        assert mw._theme_btn._icon == "sun"
         assert mw._settings_page._about_theme_chip.text() == "当前 深色"
         # 状态保留：当前页面 / 会话 / 输入草稿
         assert mw._stack.currentWidget() is mw._settings_page
@@ -123,7 +122,6 @@ def test_apply_theme_restyles_in_place_and_keeps_state(temp_settings, qapp):
         mw.apply_theme()
         qapp.processEvents()
         assert T.LIGHT["BG_ELEV"] in mw._chat.composer.styleSheet()
-        assert mw._theme_btn._icon == "moon"
         assert mw._settings_page._about_theme_chip.text() == "当前 浅色"
     finally:
         mw.close()
@@ -142,8 +140,8 @@ def test_toggle_theme_switches_in_place_with_fade(temp_settings, qapp):
         mw._chat.composer.set_text("草稿")
         qapp.processEvents()
 
-        # 顶栏主题按钮：写 yaml → settingsSaved → app._on_config_changed
-        mw._theme_btn.click()
+        # 切换主题（原顶栏按钮已移除，走同一保存入口）：写 yaml → settingsSaved → app._on_config_changed
+        mw._toggle_theme()
         qapp.processEvents()
         assert T.current_mode() == "dark"
         assert vo._applied_theme == "dark"

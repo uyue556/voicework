@@ -34,3 +34,4 @@ dv_wb_*/
 
 tests/fixtures/screens/*.jpg
 tests/fixtures/screens/*.png
+data/hooks/

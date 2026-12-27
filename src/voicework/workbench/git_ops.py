@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -201,3 +202,97 @@ def commit(worktree: str | Path, message: str) -> str:
     _check(_git(["commit", "-m", msg], wt, timeout=120), "提交")
     res = _git(["rev-parse", "HEAD"], wt, timeout=15)
     return res.stdout.strip()
+
+
+def list_branches(repo: str | Path, include_remote: bool = True) -> list[str]:
+    """本地分支 + （可选）远程分支名，用于「起始分支」选择。"""
+    res = _git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], repo, timeout=15)
+    out = [x.strip() for x in res.stdout.splitlines() if x.strip()] if res.returncode == 0 else []
+    if include_remote:
+        res2 = _git(["for-each-ref", "--format=%(refname:short)", "refs/remotes"], repo, timeout=15)
+        if res2.returncode == 0:
+            out += [x.strip() for x in res2.stdout.splitlines() if x.strip() and not x.strip().endswith("/HEAD")]
+    return out
+
+
+def branch_exists(repo: str | Path, branch: str) -> bool:
+    return _branch_exists(repo, branch)
+
+
+def branch_merged(repo: str | Path, branch: str, base: str = "") -> bool:
+    """分支是否已并入 base（默认仓库基准分支）；分支不存在视为无需保留。"""
+    if not branch:
+        return True
+    if _git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo, timeout=15).returncode != 0:
+        return True
+    target = base or base_ref(repo)
+    res = _git(["merge-base", "--is-ancestor", f"refs/heads/{branch}", target], repo, timeout=15)
+    return res.returncode == 0
+
+
+def delete_branch(repo: str | Path, branch: str, force: bool = False) -> None:
+    flag = "-D" if force else "-d"
+    _check(_git(["branch", flag, branch], repo, timeout=30), "删除分支")
+
+
+def has_upstream(worktree: str | Path) -> bool:
+    res = _git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], worktree, timeout=15)
+    return res.returncode == 0
+
+
+def ahead_behind(worktree: str | Path) -> tuple[int, int] | None:
+    """与上游的 (ahead, behind)；无上游返回 None。"""
+    if not has_upstream(worktree):
+        return None
+    res = _git(["rev-list", "--left-right", "--count", "HEAD...@{u}"], worktree, timeout=15)
+    if res.returncode != 0:
+        return None
+    parts = res.stdout.split()
+    if len(parts) != 2:
+        return None
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+
+
+def push_branch(worktree: str | Path, force_with_lease: bool = False) -> dict:
+    """推送当前分支到 origin；force_with_lease 必须显式指定，绝不静默强推。"""
+    wt = Path(worktree)
+    branch = current_branch(wt)
+    if not branch or branch == "HEAD":
+        raise GitError("工作树处于游离 HEAD，无法推送")
+    args = ["push"]
+    if force_with_lease:
+        args.append("--force-with-lease")
+    if has_upstream(wt):
+        args += ["origin", branch]
+    else:
+        args += ["-u", "origin", branch]
+    res = _git(args, wt, timeout=180)
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout or "").strip()
+        raise GitError(f"推送失败: {err[:400]}")
+    return {"branch": branch, "remote": "origin", "force_with_lease": bool(force_with_lease)}
+
+
+def remote_url(worktree: str | Path) -> str:
+    res = _git(["remote", "get-url", "origin"], worktree, timeout=15)
+    return res.stdout.strip() if res.returncode == 0 else ""
+
+
+def dir_size(path: str | Path) -> int:
+    """目录占用字节数（跳过符号链接/联接，避免把共享的 node_modules 重复计入）。"""
+    total = 0
+    root = Path(path)
+    for base, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = [d for d in dirs if not (Path(base) / d).is_symlink()]
+        for f in files:
+            try:
+                p = Path(base) / f
+                if p.is_symlink():
+                    continue
+                total += p.stat().st_size
+            except OSError:
+                continue
+    return total

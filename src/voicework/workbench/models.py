@@ -29,6 +29,8 @@ EV_DONE = "done"
 EV_LOG = "log"
 EV_SPLIT = "split"
 EV_TASK_DELETED = "task_deleted"  # 仅通知监听者，不写入 task_events
+EV_WORKTREE_PROGRESS = "worktree_progress"
+EV_HOOK_STATUS = "hook_status"    # 外部 agent hook 上报的统一状态（working/blocked/done/error）
 
 
 @dataclass
@@ -70,6 +72,7 @@ class Task:
     updated_at: float = 0.0
     model: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
+    base_ref: str = ""
 
 
 @dataclass

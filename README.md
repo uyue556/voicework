@@ -10,7 +10,7 @@ Windows 本地语音助手 + 多 Agent 编排工作台。
 每个任务一个隔离的 git worktree，可审阅 Diff、行内批注、反馈修改并提交到本地。
 
 > 界面采用 Codex 桌面版风格（PySide6）：左侧栏（导航 / 最近对话 / 运行环境）+ 顶栏 + 对话或页面 + 可收起的右侧检查面板；
-> 中性黑白灰表面、圆角卡片、细描边，支持浅色 / 深色双主题（设置 → 外观，或顶栏右上角月亮/太阳按钮即时切换）。
+> 中性黑白灰表面、圆角卡片、细描边，支持浅色 / 深色双主题（在 设置 → 外观 即时切换）。
 > 风格对照稿见 `design-demos/codex-style.html`。
 
 ## 功能概览
@@ -41,6 +41,13 @@ Windows 本地语音助手 + 多 Agent 编排工作台。
   菜单里的「管理自定义模型…」可增删改档案、测试连接，API Key 写入 `.env` 的 `CUSTOM_MODEL_n_API_KEY`）。
 - **工作台**：多项目工作区、任务队列与并发池、独立 worktree、任务拆分（LLM 生成子任务）、追加指示 / 重试 / 取消 / 删除、
   Diff 审查与行内批注反馈、生成提交说明并本地提交、并行 Worker 视图。详见 [docs/voicework-workbench.md](docs/voicework-workbench.md)。
+- **工作台增强**：worktree 创建在后台线程执行并在时间线推送进度；`.worktreeinclude`（拷贝 `.env` 等被忽略文件）+ `voicework.yaml` 的 `worktree.sharedDirectories` / `workbench.shared_directories`（软链或目录联接共享 `node_modules`、`.cache`）；任务可指定起始分支（`base_ref`）；「清理」按钮先预览规则命中的旧工作树再删除，未合并分支自动保留并列出。
+- **通知中心与语音播报**：任务「需要你 / 已完成 / 失败」进入顶栏「通知」铃铛（未读数、点击跳转任务、全部已读、按工作区静音），同时弹托盘气泡，并可用 TTS 播报一句（`notifications.voice`）。
+- **语音输入增强**：热词纠正（`asr.hotwords`，支持「错=>对」）、口头禅过滤（`asr.filler_words`）、麦克风设备选择与回退、静音自动结束（`asr.silence_stop_s`）、`hotkey.mode: hold` 按住说话松开提交。
+- **Agent Hooks 与语音审批**：本机回环 Hook 服务（`hooks.port`，路径携带随机 token）接收 Claude Code 等 hook 事件并映射进任务时间线；设置 → Agent 接入 可一键安装/卸载 Claude Code Hooks（自动备份原配置）；`hooks.approve_tools: true` 时 PreToolUse 阻塞等待 HUD 按钮或语音「确认 / 取消」。
+- **提交后闭环**：提交被 pre-commit hook 拒绝时可「交给 Agent 修复」（只要求修复，不绕过 hook、不自动提交推送）；Diff 面板新增「推送分支」「创建 PR」（Draft，依赖本机 `gh`）「PR 反馈」（读取失败 checks 与评审意见回流给 Agent）。
+- **用量 / 定时自动化 / 长期记忆**：工作台顶栏显示 DeepSeek 余额，低于阈值（`usage.low_balance_threshold`）时气泡 + 语音提醒；工作台「定时」支持每天/工作日/每周/每小时/简易 5 段 cron、precheck 失败跳过、错过运行窗口宽限、运行历史与立即运行；工作台「记忆」编辑工作区 Markdown 长期记忆（自动过滤疑似密钥），作为参考前缀注入后续任务提示词，可调用 LLM 从最近完成任务提炼后人工确认保存。
+- **Agent 资产页（MCP / 技能 / 插件）**：左侧导航新增「MCP」「技能」「插件」三个独立页面，每页左侧列出各 Agent（含安装/检测状态与数量），右侧展示与管理该 Agent 的资产。MCP 支持 20 种 Agent 的列表、启用/停用、新增、编辑、删除（HTTP/SSE/stdio，写前自动备份）及一键接入/移除 voicework；技能扫描各 Agent 技能根的 `SKILL.md`（解析 frontmatter），支持查看编辑、新建、复制到其他 Agent、删除；插件盘点 opencode（可启用/停用/卸载/安装本地插件）以及 Claude Code、WorkBuddy、Gemini、DeepSeek Harness（读取 `~/.dsh/profiles/<profile>/package.json` 的插件依赖）的已安装清单（只读+打开目录）。
 - **Agent 接入**：`agents/registry.py` 探测本机 23 种 coding agent（Claude Code / Claude Desktop / opencode / Codex / Cursor /
   Gemini CLI / Kimi Code / CodeBuddy / Qwen / Qoder / iFlow / TRAE CLI / WorkBuddy / Copilot CLI 等）及其 MCP 配置，
   可一键把 MCP server `voicework` 写入它们的 MCP 配置（先自动备份到 `data/server_backups/`），首次启动会提示一次。

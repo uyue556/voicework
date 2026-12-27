@@ -186,3 +186,60 @@ class GlobalEscHotkey(QObject):
             if registered:
                 user32.UnregisterHotKey(None, self._id)
             self._registered = False
+
+
+class GlobalHoldHotkey(QObject):
+    """按住说话热键（keyboard 低层钩子，支持按下/松开两个边沿）。
+
+    tap 模式继续用 GlobalHotkey（RegisterHotKey）；hold 模式用本类：
+    按下发出 pressed，松开发出 released；start() 失败（钩子不可用/热键非法）返回 False。
+    """
+
+    pressed = Signal()
+    released = Signal()
+
+    def __init__(self, spec: str = "Ctrl+Alt+Space", parent=None):
+        super().__init__(parent)
+        self._spec = _to_keyboard_spec(spec)
+        self._h_press = None
+        self._h_release = None
+        self._ok = False
+
+    @property
+    def ok(self) -> bool:
+        return self._ok
+
+    def start(self) -> bool:
+        try:
+            import keyboard
+
+            self._h_press = keyboard.add_hotkey(self._spec, lambda: self.pressed.emit(), suppress=False)
+            self._h_release = keyboard.add_hotkey(
+                self._spec, lambda: self.released.emit(), trigger_on_release=True, suppress=False,
+            )
+            self._ok = True
+        except Exception:  # noqa: BLE001
+            self._ok = False
+        return self._ok
+
+    def stop(self) -> None:
+        try:
+            import keyboard
+
+            for h in (self._h_press, self._h_release):
+                if h is not None:
+                    try:
+                        keyboard.remove_hotkey(h)
+                    except Exception:  # noqa: BLE001
+                        pass
+        except Exception:  # noqa: BLE001
+            pass
+        self._h_press = self._h_release = None
+        self._ok = False
+
+
+def _to_keyboard_spec(spec: str) -> str:
+    parse_hotkey(spec)  # 复用校验；非法时抛 ValueError
+    parts = [p.strip().lower() for p in str(spec).split("+") if p.strip()]
+    mapping = {"control": "ctrl", "win": "windows", "meta": "windows", "super": "windows"}
+    return "+".join(mapping.get(p, p) for p in parts)

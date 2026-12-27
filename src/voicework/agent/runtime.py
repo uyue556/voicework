@@ -39,10 +39,17 @@ class AgentRuntime:
     def __init__(self, settings: Settings, bus: EventBus):
         self._s = settings
         self._bus = bus
-        self._mic = MicRecorder(sample_rate=SAMPLE_RATE, block_frames=BLOCK_FRAMES)
+        try:
+            _dev = (settings.asr or {}).get("input_device")
+            _dev = int(_dev) if str(_dev).strip() not in ("", "None", "-1") else None
+        except Exception:  # noqa: BLE001
+            _dev = None
+        self._mic = MicRecorder(sample_rate=SAMPLE_RATE, block_frames=BLOCK_FRAMES, device=_dev)
+        self.on_workbench_confirm = None  # set by app: 工作台 Hook 审批的语音确认回调 (approved: bool) -> None
         self._player = Player()
         self._session: VolcanoASR | None = None
         self._cancel = threading.Event()
+        self._hold_finish = threading.Event()
         self._final_text: str = ""
         # opencode 桥接（延迟初始化：只有真正执行任务时才连）
         self._opencode_client = None
@@ -377,6 +384,12 @@ class AgentRuntime:
             return
         req_id = self._current_permission_id
         if not req_id:
+            cb = self.on_workbench_confirm
+            if callable(cb):
+                try:
+                    cb(bool(approved))
+                except Exception:  # noqa: BLE001
+                    pass
             return
         runner = self._opencode_runner
         loop = self._loop
@@ -388,6 +401,29 @@ class AgentRuntime:
         except Exception:
             pass
 
+    def speak_text(self, text: str) -> None:
+        """主动播报一句短文本（通知提醒用，不影响对话历史）。"""
+        t = (text or "").strip()
+        if not t:
+            return
+        tts_cfg = self._s.get("tts") or {}
+        if not bool(tts_cfg.get("enabled", True)) or not str(tts_cfg.get("api_key") or "").strip():
+            return
+
+        def _worker() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                loop.run_until_complete(self._speak(t))
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                loop.close()
+
+        import threading
+
+        threading.Thread(target=_worker, daemon=True, name="voicework-notify-tts").start()
+
     @property
     def speaking(self) -> bool:
         return self._player.playing
@@ -395,6 +431,7 @@ class AgentRuntime:
     # ── 主入口（在后台线程里跑）──────────────────────────────────
     def start_listening(self) -> None:
         self._cancel.clear()
+        self._hold_finish.clear()
         self._final_text = ""
         self._busy = True
         loop = asyncio.new_event_loop()
@@ -409,6 +446,10 @@ class AgentRuntime:
 
     def stop_listening(self) -> None:
         self.cancel()
+
+    def finish_listening(self) -> None:
+        """按住说话松开：正常结束录音并提交已识别内容（不取消回复）。"""
+        self._hold_finish.set()
 
     async def _listen_cycle(self) -> None:
         self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_LISTENING}))
@@ -433,18 +474,40 @@ class AgentRuntime:
             run_loop = asyncio.get_running_loop()
             started_at = time.monotonic()
             got_audio = False
-            while not self._cancel.is_set():
+            # 静音自动停止：只统计「已开口之后」的连续静音
+            try:
+                silence_stop_s = float(asr_cfg.get("silence_stop_s", 30) or 0)
+                silence_thr = float(asr_cfg.get("silence_threshold", 0.012) or 0.012)
+            except (TypeError, ValueError):
+                silence_stop_s, silence_thr = 30.0, 0.012
+            last_voice_at = 0.0
+            while not self._cancel.is_set() and not self._hold_finish.is_set():
                 chunk = await run_loop.run_in_executor(None, self._mic.read, 0.1)
                 if chunk is None:
                     if not got_audio and time.monotonic() - started_at > 8.0:
                         break
                     continue
                 got_audio = True
+                if silence_stop_s > 0:
+                    try:
+                        import numpy as _np
+
+                        _arr = _np.frombuffer(chunk, dtype="<i2").astype(_np.float32) / 32768.0
+                        _rms = float(_np.sqrt(_np.mean(_arr * _arr))) if _arr.size else 0.0
+                    except Exception:  # noqa: BLE001
+                        _rms = 1.0
+                    now_m = time.monotonic()
+                    if _rms >= silence_thr:
+                        last_voice_at = now_m
+                    elif last_voice_at > 0 and now_m - last_voice_at >= silence_stop_s:
+                        break
+                    elif last_voice_at == 0:
+                        last_voice_at = now_m
                 results = await asr.send_frame(chunk)
                 for r in results:
                     self._handle_asr_result(r)
                     if r.definite:
-                        self._final_text = r.text
+                        self._final_text = self._postprocess(r.text)
                 if self._final_text:
                     # 定稿：收尾 → 回复
                     break
@@ -456,7 +519,7 @@ class AgentRuntime:
                 for r in tail:
                     self._handle_asr_result(r)
                     if r.definite:
-                        self._final_text = r.text
+                        self._final_text = self._postprocess(r.text)
 
             if self._final_text and not self._cancel.is_set():
                 await self._reply(self._final_text)
@@ -473,11 +536,20 @@ class AgentRuntime:
                 self._session = None
             self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_IDLE}))
 
+    def _postprocess(self, text: str) -> str:
+        try:
+            from ..asr.textproc import postprocess_text
+
+            return postprocess_text(text, self._s.asr or {})
+        except Exception:  # noqa: BLE001
+            return text
+
     def _handle_asr_result(self, r: AsrResult) -> None:
+        text = self._postprocess(r.text)
         if r.definite:
-            self._bus.emit(Event(ev.EVT_ASR_FINAL, {"text": r.text}))
+            self._bus.emit(Event(ev.EVT_ASR_FINAL, {"text": text}))
         else:
-            self._bus.emit(Event(ev.EVT_ASR_PARTIAL, {"text": r.text}))
+            self._bus.emit(Event(ev.EVT_ASR_PARTIAL, {"text": text}))
 
     # ── 文字 → 回复 ─────────────────────────────────────────────
     def submit_text(self, text: str) -> None:
