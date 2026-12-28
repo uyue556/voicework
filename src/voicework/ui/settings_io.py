@@ -243,6 +243,29 @@ def _settings_path(settings_file: str | Path | None = None) -> Path:
     return Path(settings_file) if settings_file else (CONFIG_DIR / "settings.yaml")
 
 
+def current_settings_path(settings_file: str | Path | None = None) -> Path:
+    """当前生效的 settings.yaml 路径（可注入测试路径）。"""
+    return _settings_path(settings_file)
+
+
+def default_settings_path(settings_file: str | Path | None = None) -> Path:
+    """出厂默认基线 settings.default.yaml 路径（与当前配置同目录）。"""
+    cur = _settings_path(settings_file)
+    return cur.with_name("settings.default.yaml")
+
+
+def load_default_yaml(settings_file: str | Path | None = None) -> dict[str, Any]:
+    """读取出厂默认配置；文件缺失或解析失败返回 {}（调用方据此提示“默认配置缺失或损坏”）。"""
+    path = default_settings_path(settings_file)
+    if not path.is_file():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def load_yaml_raw(settings_file: str | Path | None = None) -> dict[str, Any]:
     path = _settings_path(settings_file)
     if not path.exists():

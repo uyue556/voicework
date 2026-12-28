@@ -1,0 +1,149 @@
+# ─────────────────────────────────────────────────────────────
+# voicework 行为配置（不含任何密钥；密钥放 .env）
+# ─────────────────────────────────────────────────────────────
+
+asr:
+  provider: volcano                # volcano | mimo(已弃用) | whisper_local
+  endpoint: ${VOLC_ASR_ENDPOINT}   # wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async
+  resource_id: ${VOLC_ASR_RESOURCE_ID}
+  api_key: ${VOLC_ASR_API_KEY}
+  # 判停与返回策略（火山 2.0 参数，经验值见 docs）
+  enable_nonstream: true           # 二遍识别：句末用非流式重识别，准确率显著提升
+  end_window_size: 600             # 静音判停阈值(ms)，[300,5000]，推荐800-1000；命令场景可压到500-600
+  result_type: single              # single：只返回当前分句；配合 definite 做「草稿/定稿」
+  show_utterances: true            # 必须 true 才返回 definite
+  enable_accelerate_text: true     # 首字加速
+  accelerate_score: 5
+  force_to_speech_time: 1000       # 规避开头静音误判停
+  sample_rate: 16000
+  bits: 16
+  channel: 1
+  packet_ms: 200                   # 每包音频时长，bigmodel_async 建议 200ms
+  input_device: ""                 # 麦克风设备编号；留空=系统默认（设置→语音与路由 可选）
+  silence_stop_s: 30               # 已开口后连续静音超过 N 秒自动结束聆听（0=关闭）
+  silence_threshold: 0.012         # 静音判定 RMS 阈值（0..1）
+  hotwords: ""                     # 热词（逗号/换行分隔）：规范写法（voice work→voicework）或 "错=>对"
+  filler_words: true               # 过滤口头禅（嗯/呃/那个/um…）
+  filler_word_list: []             # 自定义口头禅列表；留空用内置表
+
+llm:
+  provider: deepseek
+  base_url: ${DEEPSEEK_BASE_URL}
+  api_key: ${DEEPSEEK_API_KEY}
+  model: ${DEEPSEEK_MODEL}
+  temperature: 0.1
+  max_tokens: 1024
+  thinking: disabled               # 语音场景必须关思考
+
+# 对话输入卡片（工作区 / 路由 / 自定义模型；按会话保存，缺省用这里的默认值）
+chat:
+  default_route: auto              # auto | chat | opencode | computer
+  default_workspace: ""            # 留空 = opencode.workdir
+  default_chat_model: ""           # 自定义对话模型 id（见 models）；留空 = llm 默认
+  default_agent_model: ""          # opencode 模型引用 provider/model#variant；留空 = opencode 默认
+  models: []                       # 自定义对话模型（OpenAI 兼容），API Key 用 ${ENV} 引用 .env
+  # - id: my-model
+  #   label: 我的模型
+  #   base_url: https://api.example.com/v1
+  #   api_key: ${CUSTOM_MODEL_1_API_KEY}
+  #   model: chat-model-name
+  #   temperature: 0.1
+  #   max_tokens: 1024
+  #   thinking: disabled
+
+tts:
+  provider: mimo                   # mimo | edge(免费兜底)
+  base_url: ${MIMO_BASE_URL}
+  api_key: ${MIMO_API_KEY}
+  model: ${MIMO_TTS_MODEL}
+  voice: ""                        # 留空用默认音色
+  stream: true
+  enabled: true                    # 是否语音播报回复
+  sample_rate: 24000               # 流式 PCM 采样率（MiMo 流式返回裸 PCM16）
+
+# 语音热键
+hotkey:
+  speak: Ctrl+Alt+Space            # 全局热键：按下开始聆听
+  mode: tap                        # tap（按一下开始/再按停止）| hold（按住说话，松开提交）
+
+# 通知中心：任务「需要你 / 已完成 / 失败」 → 托盘气泡 + 可选语音播报
+notifications:
+  enabled: true
+  voice: true                      # 用 TTS 主动播报一句通知
+  muted_workspaces: []             # 静音的工作区 id（界面通知菜单可切换）
+
+# Agent Hooks：本机回环服务，接收 Claude Code 等 CLI Agent 的状态与审批请求
+hooks:
+  enabled: true
+  port: 18765
+  approve_tools: false             # true = PreToolUse 交由 HUD/语音确认（接管终端审批）
+
+# 用量与余额
+usage:
+  low_balance_threshold: 10        # DeepSeek 余额低于该值提醒（CNY）
+
+# 定时自动化
+automations:
+  enabled: true
+  tick_s: 15                       # 调度检查间隔（秒）
+  missed_grace_minutes: 120        # 错过运行窗口超过该分钟数则跳过本次
+
+# 界面行为
+ui:
+  close_to_tray: true              # 关闭主窗口时隐藏到托盘（false = 关闭即退出程序）
+  show_on_start: true              # 启动时打开主窗口（false = 只留托盘，点托盘再打开）
+  start_page: workbench            # 启动页：workbench | chat | agents | settings | about
+  theme: light                     # 界面主题：light（浅色，默认）| dark（深色）
+
+# Agent 接入（让 Claude Code / opencode / Cursor 等通过 MCP 调用 voicework）
+agents:
+  auto_probe: true                 # 首次启动自动探测本机 agent 并弹确认
+  mcp_server_name: voicework       # 写入各 agent 的 MCP server 名称
+
+# opencode 桥接（让 opencode 当 voicework 的手）
+opencode:
+  base_url: http://127.0.0.1:28894 # 本机 opencode 后台服务地址
+  password_file: ""                # 留空 = %USERPROFILE%\.config\opencode\service.json
+  workdir: C:\Users\Administrator  # opencode 会话的工作目录
+  idle_timeout_s: 300              # 空闲超过该秒数后旧会话作废，下次新建
+
+# 电脑操控（dsh-skydive 引擎：对话里「看屏幕 / 点按钮 / 填表 / 操作桌面应用」）
+skydive:
+  enabled: true                    # 是否允许对话调用电脑操控（需要本机 Node.js ≥ 22）
+  node_path: ""                    # 留空 = PATH 里的 node
+  base_url: ${SKYDIVE_LLM_BASE_URL}  # 留空回退 llm（DEEPSEEK_*）——同一套视觉模型
+  api_key: ${SKYDIVE_LLM_API_KEY}
+  model: ${SKYDIVE_LLM_MODEL}
+  max_width: 1280                  # 每步采屏宽度（1280 定位更稳）
+  jpeg_quality: 68
+  safety_brake: true               # 高危自动刹车（密码框 / 不可逆删除 / 支付 / 对外发送）
+  verify_before_done: true         # 多步任务完工前 Low-Think 视觉自审
+  overlay_hud: true                # 动作时在屏幕上画定位提示（不进入截屏）
+  max_stuck_steps: 6               # 连续无进展熔断步数
+  approval_timeout_s: 120          # 高危审批等待秒数，超时按中止处理
+  task_timeout_s: 900              # 单次桌面任务总超时（秒）
+
+# Agent 编排工作台（详见 docs/voicework-workbench.md）
+workbench:
+  default_agent: opencode          # 新建任务默认 Agent（agents.registry 的 key）
+  max_parallel: 2                  # 同时运行的 worker 上限
+  branch_prefix: voicework/        # worktree 分支前缀
+  worktree_root: ""                # 留空 = DATA_DIR/worktrees
+  auto_create_worktree: true       # 非 git 仓库自动降级为不建 worktree
+  default_cwd: ""                  # 新建工作区时预填目录（留空 = 用户主目录）
+  cli_timeout_s: 600               # CLI 后端单次任务超时秒数（超时会终止子进程并标记失败）
+  shared_directories: []           # 额外共享目录（相对仓库根、需被 gitignore），如 [node_modules, .cache]
+  cleanup:                         # 工作树清理规则（工作台「清理」按钮先预览再执行）
+    enabled: false                 # 预留：定时自动清理开关
+    statuses: [done, cancelled]    # 仅这些状态的任务纳入清理
+    older_than_days: 7             # 最近更新距今超过 N 天
+    keep_dirty: true               # 有未提交改动则跳过
+  cli_profiles: {}                 # 可选：覆写/新增 CLI 后端命令模板，支持：
+  #   command / args_template（占位 {prompt}、{model_args}）
+  #   model_args_template: ["--model", "{model}"]   # 模型非空时展开 {model_args}
+  #   models: ["model-a", {"value": "model-b", "label": "显示名"}]  # 模型下拉候选项
+  #   env / parser(plain|stream-json) / terminal_only
+
+safety:
+  confirm_timeout_s: 8             # 等待语音确认的超时，超时默认取消
+  max_retries: 3                   # 视觉动作失败后的最大重试

@@ -25,6 +25,7 @@ a = Analysis(
     binaries=[],
     datas=[
         (str(CONFIG / "settings.yaml"), "config"),
+        (str(CONFIG / "settings.default.yaml"), "config"),
         (str(ASSETS / "icon.ico"), "assets"),
         (str(ASSETS / "icon.png"), "assets"),
         (str(ROOT / ".env.example"), "."),

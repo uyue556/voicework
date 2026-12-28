@@ -42,3 +42,41 @@ def test_task_detail_hides_title_and_shows_meta(tmp_path):
         assert page._task_meta.text() == ""
     finally:
         st.close()
+
+
+def test_new_task_button_matches_topbar_button_style(tmp_path):
+    _app()
+    from voicework.ui.workbench_page import WorkbenchPage
+
+    st = WorkbenchStore(tmp_path / "wb.db")
+    try:
+        page = WorkbenchPage(store=st)
+        new_btn = page._btn_new
+        peer = page._btn_cleanup
+        # 与顶栏其他按钮同款：描边 ghost、小号 28 高、8px 圆角
+        assert new_btn.styleSheet() == peer.styleSheet()
+        assert new_btn.height() == peer.height() == 28
+        assert "background: transparent" in new_btn.styleSheet()
+        assert "border: 1px solid" in new_btn.styleSheet()
+        assert "border-radius: 8px" in new_btn.styleSheet()
+    finally:
+        st.close()
+
+
+def test_new_task_button_matches_topbar_button_style(tmp_path):
+    _app()
+    from voicework.ui.workbench_page import WorkbenchPage
+
+    st = WorkbenchStore(tmp_path / "wb.db")
+    try:
+        page = WorkbenchPage(store=st)
+        new_btn = page._btn_new
+        peer = page._btn_cleanup
+        # 与顶栏其他按钮同款：描边 ghost、小号 28 高、8px 圆角
+        assert new_btn.styleSheet() == peer.styleSheet()
+        assert new_btn.height() == peer.height() == 28
+        assert "background: transparent" in new_btn.styleSheet()
+        assert "border: 1px solid" in new_btn.styleSheet()
+        assert "border-radius: 8px" in new_btn.styleSheet()
+    finally:
+        st.close()

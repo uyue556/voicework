@@ -625,7 +625,7 @@ class WorkbenchPage(QWidget):
         self._btn_cleanup.setToolTip("预览并清理旧任务的工作树（未合并分支自动保留）")
         self._btn_cleanup.clicked.connect(self._on_cleanup)
         head.addWidget(self._btn_cleanup, 0, Qt.AlignVCenter)
-        self._btn_new = _btn("+ 新建任务", "primary")
+        self._btn_new = _btn("+ 新建任务", "ghost", small=True)
         self._btn_new.clicked.connect(self._on_new_task)
         head.addWidget(self._btn_new, 0, Qt.AlignVCenter)
         root.addLayout(head)

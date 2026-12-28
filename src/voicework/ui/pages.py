@@ -299,7 +299,8 @@ class SettingsPage(QWidget):
         self._status = _label("", 12, 400, T.SANS, T.OK)
         fl.addWidget(self._status, 0, Qt.AlignVCenter)
         fl.addStretch(1)
-        self._reset_btn = _ghost_btn("恢复当前值", 32)
+        self._reset_btn = _ghost_btn("恢复默认值", 32)
+        self._reset_btn.setToolTip("把所有行为设置恢复为出厂默认（不影响 .env 中的 API 密钥）")
         self._reset_btn.clicked.connect(self._on_reset)
         fl.addWidget(self._reset_btn, 0, Qt.AlignVCenter)
         self._wizard_btn = _ghost_btn("模型配置向导", 32)
@@ -747,8 +748,49 @@ class SettingsPage(QWidget):
             self._loading = False
 
     def _on_reset(self) -> None:
+        """恢复默认值：确认 → 备份当前配置 → 读取出厂基线 → 保留 chat.models → 写回并立即生效。"""
+        from . import dialogs
+
+        ok = dialogs.ask_yes_no(
+            self,
+            "恢复默认值",
+            "将把所有行为设置恢复为出厂默认值：外观、语音与路由、模型服务地址与模型名、Agent 接入、Hooks 等都会回到默认。\n\n"
+            "· 自定义对话模型档案（chat.models）会保留\n"
+            "· .env 中的 API 密钥不受影响\n"
+            "· 工作台数据、历史、记忆、MCP / 技能 / 插件配置不会改动",
+            "当前配置会先备份到数据目录的 server_backups。",
+            yes_text="恢复默认值", no_text="取消", default_yes=False,
+        )
+        if not ok:
+            return
+        defaults = sio.load_default_yaml()
+        if not defaults:
+            self._show_status("恢复失败：默认配置缺失或损坏", "err")
+            return
+        old = sio.load_yaml_raw()
+        models = sio.get_path(old, "chat.models", None)
+        if isinstance(models, list) and models:
+            sio.set_path(defaults, "chat.models", models)
+        try:
+            import time
+
+            from ..settings import DATA_DIR
+
+            cur_path = sio.current_settings_path()
+            if cur_path.is_file():
+                bdir = DATA_DIR / "server_backups"
+                bdir.mkdir(parents=True, exist_ok=True)
+                bp = bdir / f"settings.{time.strftime('%Y%m%d-%H%M%S')}.yaml"
+                bp.write_text(cur_path.read_text(encoding="utf-8"), encoding="utf-8")
+            sio.save_yaml_raw(defaults)
+        except Exception as e:  # noqa: BLE001
+            self._show_status(f"恢复失败: {e}", "err")
+            return
         self.reload()
-        self._show_status("已恢复当前值", "ok")
+        self._show_status("已恢复默认值 " + time.strftime("%H:%M"), "ok")
+        if self._on_saved:
+            self._on_saved()
+        self.saved.emit()
 
     def _show_status(self, text: str, tone: str = "ok") -> None:
         key = "OK" if tone == "ok" else "ERR"
