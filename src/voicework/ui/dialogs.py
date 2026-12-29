@@ -26,23 +26,30 @@ def _label(text: str, px: int = 14, weight: int = 400, family: str = T.SANS,
     return lb
 
 
+def dialog_button_qss(primary: bool = False) -> str:
+    """弹窗底部操作按钮的统一 QSS：主按钮实心（18px 内边距），次按钮描边（16px 内边距）。
+
+    统一规格：高 36、圆角 9px、字号 13px（对话框与工作台弹窗共用）。
+    """
+    if primary:
+        return (
+            f"QPushButton {{ background: {T.PRIMARY}; color: {T.ON_PRIMARY}; border: none; "
+            f"border-radius: 9px; padding: 0 18px; font-family: {T.SANS_QSS}; font-size: 13px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: {T.PRIMARY_HOVER}; }}"
+        )
+    return (
+        f"QPushButton {{ background: transparent; color: {T.TEXT}; border: 1px solid {T.LINE_STRONG}; "
+        f"border-radius: 9px; padding: 0 16px; font-family: {T.SANS_QSS}; font-size: 13px; }}"
+        f"QPushButton:hover {{ background: {T.BG_HOVER}; }}"
+    )
+
+
 def _dialog_button(text: str, primary: bool = False, default: bool = False) -> QPushButton:
     b = QPushButton(text)
     b.setCursor(Qt.PointingHandCursor)
     b.setFixedHeight(36)
     b.setFocusPolicy(Qt.NoFocus)
-    if primary:
-        b.setStyleSheet(
-            f"QPushButton {{ background: {T.PRIMARY}; color: {T.ON_PRIMARY}; border: none; "
-            f"border-radius: 9px; padding: 0 18px; font-family: {T.SANS_QSS}; font-size: 13px; font-weight: 600; }}"
-            f"QPushButton:hover {{ background: {T.PRIMARY_HOVER}; }}"
-        )
-    else:
-        b.setStyleSheet(
-            f"QPushButton {{ background: transparent; color: {T.TEXT}; border: 1px solid {T.LINE_STRONG}; "
-            f"border-radius: 9px; padding: 0 16px; font-family: {T.SANS_QSS}; font-size: 13px; }}"
-            f"QPushButton:hover {{ background: {T.BG_HOVER}; }}"
-        )
+    b.setStyleSheet(dialog_button_qss(primary))
     if default:
         b.setDefault(True)
     return b

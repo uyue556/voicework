@@ -76,6 +76,8 @@ class AgentRuntime:
         self._prefs: dict[str, str] = defaults_from_settings(settings)
         self._session_workspace: str = ""   # 当前 opencode 会话所属工作区
         self._cur_route: str = ""           # 本轮实际路由标记（写入历史）
+        self._cur_agent: str = ""           # 本轮 Agent 通道实际使用的工具 key（opencode / claude / ...）
+        self._cli_runner = None             # 当前在跑的 CLI Agent 执行器（非 opencode 通道）
         # 轮次回撤：epoch 使在途旧轮次失效；锁保护历史写入与截断的临界区
         self._record_epoch: int = 0
         self._round_epoch: int = 0
@@ -250,13 +252,14 @@ class AgentRuntime:
                     error=self._cur_error,
                     thread_id=self._round_thread_id or self._ensure_thread_id(),
                     route=self._cur_route,
+                    agent=self._cur_agent,
                 )
                 store = self._get_history()
                 store.append(entry)
                 # 会话偏好随首轮 / 每轮落库（旧会话缺字段时由读取方合并默认值）
                 try:
                     store.set_prefs(entry.thread_id, self._prefs)
-                    if self._session_id and self._cur_route in ("auto_agent", "opencode"):
+                    if self._session_id and self._cur_route in ("auto_agent", "opencode", "agent"):
                         store.set_session_workspace(
                             entry.thread_id,
                             self._session_workspace or self._prefs.get("workspace", ""),
@@ -273,6 +276,7 @@ class AgentRuntime:
         self._cur_assistant = []
         self._cur_error = ""
         self._cur_route = ""
+        self._cur_agent = ""
         self._round_epoch = getattr(self, "_record_epoch", 0)
         # 记录本轮所属会话；中途切换会话也不会把结果写错地方
         self._round_thread_id = self._ensure_thread_id()
@@ -347,6 +351,13 @@ class AgentRuntime:
         if runner is not None and loop is not None and not loop.is_closed():
             try:
                 asyncio.run_coroutine_threadsafe(runner.cancel(), loop)
+            except Exception:
+                pass
+        # 打断 CLI Agent 子进程（非 opencode 通道）
+        cli_runner = getattr(self, "_cli_runner", None)
+        if cli_runner is not None and loop is not None and not loop.is_closed():
+            try:
+                asyncio.run_coroutine_threadsafe(cli_runner.cancel(), loop)
             except Exception:
                 pass
         # 打断电脑操控任务（POST /stop → 引擎释放键鼠并停手）
@@ -594,7 +605,7 @@ class AgentRuntime:
                 return
 
         if not ((self._s.llm or {}).get("api_key") or "").strip():
-            if (self._prefs.get("route") or "auto") in ("auto", "chat") and not self._prefs.get("chat_model"):
+            if (self._prefs.get("route") or "auto") in ("auto", "chat", "opencode") and not self._prefs.get("chat_model"):
                 self._bus.emit(Event(ev.EVT_ERROR, {"message": "LLM API Key 未配置，请在设置 → 模型服务 或配置向导填写"}))
                 self._record_round(user_text)
                 return
@@ -602,7 +613,9 @@ class AgentRuntime:
         from ..brain.llm import find_chat_model, list_chat_models
 
         route_pref = (self._prefs.get("route") or "auto").strip().lower()
-        if route_pref not in ("auto", "chat", "opencode", "computer"):
+        if route_pref == "opencode":
+            route_pref = "agent"  # 旧值兼容：仅交给 opencode → 仅交给所选 Agent
+        if route_pref not in ("auto", "chat", "agent", "computer"):
             route_pref = "auto"
         llm = None
         if route_pref in ("auto", "chat"):
@@ -623,13 +636,13 @@ class AgentRuntime:
                 self._bus.emit(Event(ev.EVT_ERROR, {"message": self._cur_error}))
                 self._record_round(user_text)
                 return
-        # 1) 意图分流 / 手动路由：操作电脑界面 → 电脑操控；动手 / 需工具 → opencode；闲聊 → LLM 直接回答
+        # 1) 意图分流 / 手动路由：操作电脑界面 → 电脑操控；动手 / 需工具 → 所选 Agent；闲聊 → LLM 直接回答
         if route_pref == "chat":
             verdict = ROUTE_CHAT
             self._cur_route = "chat"
-        elif route_pref == "opencode":
+        elif route_pref == "agent":
             verdict = ROUTE_AGENT
-            self._cur_route = "opencode"
+            self._cur_route = "agent"
         elif route_pref == "computer":
             verdict = ROUTE_COMPUTER
             self._cur_route = "computer"
@@ -644,7 +657,7 @@ class AgentRuntime:
             await self._run_skydive(user_text)
             return
         if verdict == ROUTE_AGENT:
-            await self._run_opencode(user_text)
+            await self._run_agent(user_text)
             return
 
         messages = [
@@ -785,6 +798,51 @@ class AgentRuntime:
             self._session_id = getattr(self._opencode_sessions, "session_id", "") or ""
             if self._session_id:
                 self._resume_session_id = self._session_id
+            self._record_round(user_text)
+
+    # ── Agent 分派：opencode（内置通道）/ 其它 CLI Agent ──────────
+    async def _run_agent(self, user_text: str) -> None:
+        agent = (self._prefs.get("agent") or "opencode").strip() or "opencode"
+        self._cur_agent = agent
+        if agent == "opencode":
+            await self._run_opencode(user_text)
+            return
+        await self._run_cli_agent(user_text, agent)
+
+    async def _run_cli_agent(self, user_text: str, agent_key: str, *, context=None) -> None:
+        """非 opencode 的 Agent：复用工作台 CliBackend 执行本轮（多轮上下文拼进 prompt）。"""
+        from ..chat_prefs import default_workspace
+        from .chat_agents import agent_display_name
+        from .chat_cli import ChatCliRunner, compose_prompt
+
+        workspace = (self._prefs.get("workspace") or "").strip() or default_workspace(self._s)
+        self._cur_agent = agent_key
+        prompt = compose_prompt(user_text, self._chat_history if context is None else context)
+        runner = ChatCliRunner(self._bus, self._s, on_sentence=self._speak)
+        self._cli_runner = runner
+        prev_sid = self._session_id
+        self._session_id = ""  # CLI 会话不写入 opencode 会话字段（v1 不做跨轮续接）
+        try:
+            ok = await runner.run(prompt, agent_key=agent_key, cwd=workspace)
+            if not ok:
+                if not self._cur_error:
+                    self._cur_error = (runner.error or f"{agent_display_name(agent_key, self._s)} 执行失败")[:500]
+                self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_ERROR}))
+            else:
+                # CLI 单轮无状态：把本轮问答记入对话上下文，下一轮会拼进 prompt 前缀
+                assistant_text = "".join(self._cur_assistant).strip()
+                if assistant_text:
+                    self._chat_history.append({"role": "user", "content": user_text})
+                    self._chat_history.append({"role": "assistant", "content": assistant_text})
+                    self._chat_history = self._chat_history[-20:]
+        except Exception as e:  # noqa: BLE001
+            msg = f"{agent_display_name(agent_key, self._s)} 执行失败：{type(e).__name__}: {e}"
+            self._cur_error = msg[:500]
+            self._bus.emit(Event(ev.EVT_ERROR, {"message": msg}))
+            self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_ERROR}))
+        finally:
+            self._cli_runner = None
+            self._session_id = prev_sid
             self._record_round(user_text)
 
     # ── 电脑操控：dsh-skydive sidecar ────────────────────────────
@@ -1083,24 +1141,31 @@ class AgentRuntime:
             return {"ok": False, "error": "这条记录没有可改派的用户消息"}
         # 续接该会话此前最近一次 opencode 会话（没有就用新会话）
         prev_sid = next((x.session_id.strip() for x in reversed(entries[:idx]) if x.session_id.strip()), "")
+        # 改派给该会话当前选定的 Agent（旧会话无此字段 → 默认 opencode）
+        from ..chat_prefs import default_workspace, prefs_from_meta
+
+        conv_prefs = prefs_from_meta(store.get_prefs(cid), self._s)
+        agent_key = (conv_prefs.get("agent") or "opencode").strip() or "opencode"
+        workspace = (conv_prefs.get("workspace") or "").strip() or default_workspace(self._s)
         self._cancel.clear()
         self._busy = True
         threading.Thread(
             target=self._run_reassign,
-            args=(cid, target_ts, text, prev_sid),
+            args=(cid, target_ts, text, prev_sid, agent_key, workspace),
             daemon=True,
         ).start()
         return {"ok": True}
 
-    def _run_reassign(self, thread_id: str, ts: float, text: str, prev_sid: str) -> None:
+    def _run_reassign(self, thread_id: str, ts: float, text: str, prev_sid: str,
+                      agent_key: str = "opencode", workspace: str = "") -> None:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         self._loop = loop
         try:
-            loop.run_until_complete(self._reassign_reply(thread_id, ts, text, prev_sid))
+            loop.run_until_complete(self._reassign_reply(thread_id, ts, text, prev_sid, agent_key, workspace))
         except Exception as e:  # noqa: BLE001
             try:
-                self._finish_reassign(thread_id, ts, error=f"改派失败：{type(e).__name__}: {e}")
+                self._finish_reassign(thread_id, ts, error=f"改派失败：{type(e).__name__}: {e}", agent=agent_key)
             except Exception:
                 pass
         finally:
@@ -1109,12 +1174,15 @@ class AgentRuntime:
             loop.close()
             self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_IDLE}))
 
-    async def _reassign_reply(self, thread_id: str, ts: float, text: str, prev_sid: str) -> None:
-        """在后台线程的事件循环里跑 opencode，并把结果原位回写到历史记录。"""
-        runner = self._get_opencode_runner()
+    async def _reassign_reply(self, thread_id: str, ts: float, text: str, prev_sid: str,
+                              agent_key: str = "opencode", workspace: str = "") -> None:
+        """在后台线程的事件循环里跑所选 Agent，并把结果原位回写到历史记录。"""
+        agent_key = (agent_key or "opencode").strip() or "opencode"
         is_active_thread = thread_id == (getattr(self, "_thread_id", "") or "")
         self._reset_round(text)
         self._round_thread_id = thread_id
+        self._cur_agent = agent_key
+        self._wire_history_hooks()
 
         errors: list[str] = []
 
@@ -1126,12 +1194,31 @@ class AgentRuntime:
         self._bus.on(ev.EVT_ERROR, _on_error)
         self._bus.emit(Event(ev.EVT_USER_TEXT, {"text": text}))
         self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_THINKING}))
+        sid = ""
         try:
-            self._sync_opencode_session(prev_sid)
-            self._resume_session_id = prev_sid
-            await runner.run(text)
+            if agent_key == "opencode":
+                runner = self._get_opencode_runner()
+                self._sync_opencode_session(prev_sid)
+                self._resume_session_id = prev_sid
+                await runner.run(text)
+                sid = getattr(self._opencode_sessions, "session_id", "") or ""
+            else:
+                from ..chat_prefs import default_workspace
+                from .chat_agents import agent_display_name
+                from .chat_cli import ChatCliRunner, compose_prompt
+
+                store = self._get_history()
+                entries = store.messages(thread_id)
+                idx = next((i for i, e in enumerate(entries) if abs(e.ts - float(ts)) < 1e-3), None)
+                context = self._chat_context_from_entries(entries[:idx] if idx is not None else [])
+                prompt = compose_prompt(text, context)
+                runner = ChatCliRunner(self._bus, self._s, on_sentence=None)
+                ok = await runner.run(prompt, agent_key=agent_key, cwd=workspace or default_workspace(self._s))
+                if not ok and not errors:
+                    errors.append(runner.error or f"{agent_display_name(agent_key, self._s)} 执行失败")
         except Exception as e:  # noqa: BLE001
-            msg = f"opencode 不可用或执行失败：{type(e).__name__}: {e}"
+            label = "opencode" if agent_key == "opencode" else agent_key
+            msg = f"{label} 不可用或执行失败：{type(e).__name__}: {e}"
             errors.append(msg)
             self._bus.emit(Event(ev.EVT_ERROR, {"message": msg}))
             self._bus.emit(Event(ev.EVT_STATE, {"state": ev.STATE_ERROR}))
@@ -1139,7 +1226,6 @@ class AgentRuntime:
             self._bus.off(ev.EVT_ERROR, _on_error)
 
         assistant = "".join(self._cur_assistant).strip()
-        sid = getattr(self._opencode_sessions, "session_id", "") or ""
         self._finish_reassign(
             thread_id,
             ts,
@@ -1148,6 +1234,7 @@ class AgentRuntime:
             tools=list(self._cur_tools),
             session_id=sid,
             error=errors[-1] if errors else "",
+            agent=agent_key,
         )
 
     def _finish_reassign(self, thread_id: str, ts: float, active: bool = False, **fields) -> None:

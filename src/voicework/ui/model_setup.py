@@ -135,7 +135,7 @@ class ModelSetupDialog(FramelessDialog):
         self._save_btn.setFixedHeight(34)
         self._save_btn.setStyleSheet(
             f"QPushButton {{ background: {T.PRIMARY}; color: {T.ON_PRIMARY}; border: none; "
-            f"border-radius: 999px; padding: 0 20px; font-family: {T.SANS_QSS}; font-size: 13px; font-weight: 600; }}"
+            f"border-radius: 9px; padding: 0 18px; font-family: {T.SANS_QSS}; font-size: 13px; font-weight: 600; }}"
             f"QPushButton:hover {{ background: {T.PRIMARY_HOVER}; }}"
         )
         self._save_btn.clicked.connect(self._on_save)

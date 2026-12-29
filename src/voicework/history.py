@@ -70,6 +70,7 @@ class HistoryEntry:
     error: str = ""
     thread_id: str = ""
     route: str = ""
+    agent: str = ""  # Agent 通道实际使用的工具 key（opencode / claude / codex / ...）；旧记录为空
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "HistoryEntry":
@@ -85,6 +86,7 @@ class HistoryEntry:
             error=str(data.get("error", "")),
             thread_id=str(data.get("thread_id", "")),
             route=str(data.get("route", "")),
+            agent=str(data.get("agent", "")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -467,10 +469,10 @@ class HistoryStore:
     def update_entry(self, conversation_id: str, ts: float, **fields: Any) -> HistoryEntry | None:
         """按 (会话, ts) 原位更新一条历史记录（常用于改派后回写结果）。
 
-        只允许更新 ``assistant / tools / error / session_id``；其它行与坏行原样保留。
+        只允许更新 ``assistant / tools / error / session_id / agent``；其它行与坏行原样保留。
         返回更新后的记录；找不到或写入失败返回 None。
         """
-        allowed = {"assistant", "tools", "error", "session_id"}
+        allowed = {"assistant", "tools", "error", "session_id", "agent"}
         cid = str(conversation_id or "").strip()
         if not cid:
             return None

@@ -49,6 +49,11 @@ _BUILTIN: dict[str, CliProfile] = {
 }
 
 
+def builtin_profile_keys() -> tuple[str, ...]:
+    """内置无头 CLI 模板的 agent key（claude / codex）。"""
+    return tuple(_BUILTIN.keys())
+
+
 def resolve_profile(agent_key: str, settings: Any = None) -> CliProfile:
     wb = (settings.get("workbench") or {}) if settings is not None else {}
     custom = wb.get("cli_profiles") or {}

@@ -88,7 +88,7 @@ def _primary_btn(text: str, height: int = 32) -> QPushButton:
         b,
         lambda w: (
             f"QPushButton {{ background: {T.PRIMARY}; color: {T.ON_PRIMARY}; border: none; "
-            f"border-radius: 999px; padding: 0 16px; font-family: {T.SANS_QSS}; font-size: 12.5px; font-weight: 600; }}"
+            f"border-radius: 9px; padding: 0 18px; font-family: {T.SANS_QSS}; font-size: 13px; font-weight: 600; }}"
             f"QPushButton:hover {{ background: {T.PRIMARY_HOVER}; }}"
             f"QPushButton:disabled {{ background: transparent; color: {T.TEXT_3}; border: 1px solid {T.LINE}; }}"
         ),
@@ -415,7 +415,7 @@ class SettingsPage(QWidget):
             lay, "语音播报回复", "用 MiMo 流式 TTS 边收边播；关闭后只显示文字。",
             "tts.enabled", bool(sio.get_path(self._yaml, "tts.enabled", True)),
         )
-        self._add_info_row(lay, "路由策略", "闲聊由 DeepSeek 直接回答；实时信息、文件与命令交给 opencode；界面操作交给电脑操控。",
+        self._add_info_row(lay, "路由策略", "闲聊由 DeepSeek 直接回答；实时信息、文件与命令交给当前所选 Agent；界面操作交给电脑操控。",
                            Pill("自动分流", "accent"))
         self._add_field(lay, "hotkey.speak", "语音热键", "全局唤起聆听；活动时按 Esc 立即停止录音或播报。")
         self._confirm_timeout = self._make_spin(

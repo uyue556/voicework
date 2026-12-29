@@ -71,19 +71,32 @@ def _label(text: str, px: int = 13, weight: int = 400, family: str = T.SANS,
 
 
 def _btn_qss(mode: str = "ghost", small: bool = False) -> str:
-    pad = "0 10px" if small else "0 14px"
-    radius = "8px" if small else "999px"
+    """按钮 QSS。小号（顶栏 / 标签页 / 行内操作）：高 28、圆角 8px、12.5px；
+    非小号（弹窗底部操作按钮 / 输入栏发送）：与 dialogs.dialog_button_qss 同款（高 36、圆角 9px、13px）。
+
+    注意：Qt QSS 的 border-radius 超过高度一半不会自动收拢成胶囊，而是整条圆角失效画成直角，
+    因此这里只使用具体像素值（8px / 9px），不要再写 999px 之类的超大值。
+    """
     if mode in ("primary", "red"):
-        return (
-            f"QPushButton {{ background: {T.PRIMARY}; color: {T.ON_PRIMARY}; border: none; padding: {pad}; "
-            f"border-radius: {radius}; font-family: {T.SANS_QSS}; font-size: 12.5px; font-weight: 600; }}"
-            f"QPushButton:hover {{ background: {T.PRIMARY_HOVER}; }}"
+        if small:
+            return (
+                f"QPushButton {{ background: {T.PRIMARY}; color: {T.ON_PRIMARY}; border: none; padding: 0 10px; "
+                f"border-radius: 8px; font-family: {T.SANS_QSS}; font-size: 12.5px; font-weight: 600; }}"
+                f"QPushButton:hover {{ background: {T.PRIMARY_HOVER}; }}"
+                f"QPushButton:disabled {{ background: transparent; color: {T.TEXT_3}; border: 1px solid {T.LINE}; }}"
+            )
+        return dialogs.dialog_button_qss(True) + (
             f"QPushButton:disabled {{ background: transparent; color: {T.TEXT_3}; border: 1px solid {T.LINE}; }}"
         )
-    return (
-        f"QPushButton {{ background: transparent; color: {T.TEXT}; border: 1px solid {T.LINE_STRONG}; "
-        f"padding: {pad}; border-radius: {radius}; font-family: {T.SANS_QSS}; font-size: 12.5px; }}"
-        f"QPushButton:hover {{ background: {T.BG_HOVER}; }}"
+    if small:
+        return (
+            f"QPushButton {{ background: transparent; color: {T.TEXT}; border: 1px solid {T.LINE_STRONG}; "
+            f"padding: 0 10px; border-radius: 8px; font-family: {T.SANS_QSS}; font-size: 12.5px; }}"
+            f"QPushButton:hover {{ background: {T.BG_HOVER}; }}"
+            f"QPushButton:checked {{ background: {T.BG_ACTIVE}; border-color: {T.LINE}; font-weight: 600; }}"
+            f"QPushButton:disabled {{ color: {T.TEXT_3}; border: 1px solid {T.LINE}; }}"
+        )
+    return dialogs.dialog_button_qss(False) + (
         f"QPushButton:checked {{ background: {T.BG_ACTIVE}; border-color: {T.LINE}; font-weight: 600; }}"
         f"QPushButton:disabled {{ color: {T.TEXT_3}; border: 1px solid {T.LINE}; }}"
     )
@@ -93,7 +106,7 @@ def _btn(text: str, mode: str = "ghost", small: bool = False) -> QPushButton:
     b = QPushButton(text)
     b.setCursor(Qt.PointingHandCursor)
     b.setFocusPolicy(Qt.NoFocus)
-    b.setFixedHeight(28 if small else 32)
+    b.setFixedHeight(28 if small else 36)
     T.style(b, lambda w, mode=mode, small=small: _btn_qss(mode, small))
     return b
 
@@ -312,7 +325,7 @@ class NewTaskDialog(FramelessDialog):
         root.addWidget(self._err)
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 6, 0, 0)
-        btn_row.setSpacing(10)
+        btn_row.setSpacing(8)
         btn_row.addStretch(1)
         cancel = _btn("取消", "ghost")
         cancel.clicked.connect(self.reject)

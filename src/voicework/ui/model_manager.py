@@ -346,6 +346,7 @@ class CustomModelsDialog(FramelessDialog):
             data = sio.load_yaml_raw()
             chat = data.get("chat") if isinstance(data.get("chat"), dict) else {}
             chat.setdefault("default_route", "auto")
+            chat.setdefault("default_agent", "opencode")
             chat.setdefault("default_workspace", "")
             chat.setdefault("default_chat_model", "")
             chat.setdefault("default_agent_model", "")

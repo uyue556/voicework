@@ -203,7 +203,7 @@ class Inspector(QFrame):
             )
             self._lay.addWidget(self._row("语音热键", "活动时 Esc 立即停止", hk_lb))
             self._lay.addWidget(self._sec("说明"))
-            tip = QLabel("语音、打字与工作台共用同一套能力：闲聊直接回答，工具与实时信息交给 opencode，界面操作交给电脑操控。")
+            tip = QLabel("语音、打字与工作台共用同一套能力：闲聊直接回答，工具与实时信息交给所选 Agent，界面操作交给电脑操控。")
             tip.setWordWrap(True)
             tip.setFont(T.qfont(12, 400, T.SANS))
             tip.setStyleSheet(f"color: {T.TEXT_3}; background: transparent; line-height: 1.6;")

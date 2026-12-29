@@ -37,7 +37,8 @@ llm:
 
 # 对话输入卡片（工作区 / 路由 / 自定义模型；按会话保存，缺省用这里的默认值）
 chat:
-  default_route: auto              # auto | chat | opencode | computer
+  default_route: auto              # auto | chat | agent | computer
+  default_agent: opencode          # 新对话默认 Agent 工具（opencode / claude / codex / 自定义 cli_profiles）
   default_workspace: ""            # 留空 = opencode.workdir
   default_chat_model: ""           # 自定义对话模型 id（见 models）；留空 = llm 默认
   default_agent_model: ""          # opencode 模型引用 provider/model#variant；留空 = opencode 默认

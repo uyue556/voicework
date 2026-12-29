@@ -27,12 +27,16 @@ from PySide6.QtWidgets import (
 )
 
 from ..chat_prefs import (
+    CAPTION_AGENT_TAGS,
+    DEFAULT_AGENT,
+    ROUTE_AGENT,
     ROUTE_AUTO,
     ROUTE_CAPTIONS,
     ROUTE_CHIP_LABELS,
     ROUTE_MENU,
     ROUTE_MODES,
     ROUTE_TOOLTIPS,
+    normalize_route,
 )
 from ..history import HistoryEntry, HistoryStore
 from . import theme as T
@@ -205,6 +209,9 @@ class Composer(QFrame):
         self._proj = ChipButton("folder", "voicework", chevron=True, interactive=True, height=26, icon_size=14)
         self._proj.setToolTip("工作区：当前 Agent 任务的工作目录")
         top.addWidget(self._proj, 0, Qt.AlignVCenter)
+        self._agent = ChipButton("terminal", "opencode", chevron=True, interactive=True, height=26, icon_size=14)
+        self._agent.setToolTip("本会话交给哪个 Agent 工具执行（点击切换）")
+        top.addWidget(self._agent, 0, Qt.AlignVCenter)
         top.addStretch(1)
         v.addLayout(top)
 
@@ -290,9 +297,10 @@ class ChatPage(QWidget):
         self._reassign_btns: list[QPushButton] = []
         # 会话偏好的界面状态与候选项（由 app 通过 set_prefs / set_chat_options 注入）
         self._prefs: dict[str, str] = {
-            "workspace": "", "route": ROUTE_AUTO, "chat_model": "", "agent_model": "",
+            "workspace": "", "route": ROUTE_AUTO, "agent": DEFAULT_AGENT, "chat_model": "", "agent_model": "",
         }
         self._workspace_options: list[dict[str, str]] = []
+        self._agent_options: list[dict] = []
         self._chat_model_options: list[dict[str, str]] = []
         self._agent_model_options: list[dict[str, str]] = []
         self._agent_model_hint: str = ""
@@ -422,6 +430,7 @@ class ChatPage(QWidget):
         self.composer.submitted.connect(self._on_composer_submitted)
         self.composer.listenRequested.connect(self._on_listen_clicked)
         self.composer._proj.clicked.connect(lambda: self._open_prefs_menu("workspace"))
+        self.composer._agent.clicked.connect(lambda: self._open_prefs_menu("agent"))
         self.composer._route.clicked.connect(lambda: self._open_prefs_menu("route"))
         self.composer._model.clicked.connect(lambda: self._open_prefs_menu("model"))
         self._input = self.composer._input
@@ -438,21 +447,23 @@ class ChatPage(QWidget):
 
     def set_prefs(self, prefs: dict | None) -> None:
         src = prefs if isinstance(prefs, dict) else {}
+        route = normalize_route(src.get("route") or ROUTE_AUTO) or ROUTE_AUTO
         self._prefs = {
             "workspace": str(src.get("workspace") or "").strip(),
-            "route": str(src.get("route") or ROUTE_AUTO).strip().lower() or ROUTE_AUTO,
+            "route": route,
+            "agent": str(src.get("agent") or "").strip() or DEFAULT_AGENT,
             "chat_model": str(src.get("chat_model") or "").strip(),
             "agent_model": str(src.get("agent_model") or "").strip(),
         }
-        if self._prefs["route"] not in ROUTE_MODES:
-            self._prefs["route"] = ROUTE_AUTO
         self._update_pref_chips()
 
     def set_chat_options(self, workspaces: list[dict] | None = None,
                          chat_models: list[dict] | None = None,
                          agent_models: list[dict] | None = None,
-                         agent_hint: str = "") -> None:
+                         agent_hint: str = "",
+                         agents: list[dict] | None = None) -> None:
         self._workspace_options = [dict(x) for x in (workspaces or [])]
+        self._agent_options = [dict(x) for x in (agents or [])]
         self._chat_model_options = [dict(x) for x in (chat_models or [])]
         self._agent_model_options = [dict(x) for x in (agent_models or [])]
         self._agent_model_hint = str(agent_hint or "")
@@ -473,9 +484,17 @@ class ChatPage(QWidget):
             return "默认模型"
         return model_id
 
+    def _agent_label(self, key: str) -> str:
+        """Agent key → 展示名（优先候选项 label，其次 key 本身）。"""
+        k = str(key or "").strip() or DEFAULT_AGENT
+        for opt in self._agent_options:
+            if str(opt.get("key") or "") == k:
+                return str(opt.get("label") or k).strip() or k
+        return k
+
     def _agent_model_label(self, ref: str) -> str:
         if not ref:
-            return "跟随 opencode 默认"
+            return f"跟随 {self._agent_label(self._prefs.get('agent', ''))} 默认"
         for opt in self._agent_model_options:
             if str(opt.get("value") or "") == ref:
                 return str(opt.get("label") or ref)
@@ -488,24 +507,41 @@ class ChatPage(QWidget):
         ws = self._prefs.get("workspace", "")
         composer._proj.set_text(self._workspace_label(ws) if ws else "默认目录")
         composer._proj.setToolTip(f"工作区：{ws}" if ws else "工作区：默认目录（设置 → opencode.workdir）")
+        agent_key = self._prefs.get("agent", "") or DEFAULT_AGENT
+        agent_label = self._agent_label(agent_key)
+        composer._agent.set_text(agent_label)
+        agent_opt = next((o for o in self._agent_options if str(o.get("key") or "") == agent_key), None)
+        agent_detail = str((agent_opt or {}).get("detail") or "").strip()
+        composer._agent.setToolTip(
+            f"本会话 Agent：{agent_label}" + (f"（{agent_detail}）" if agent_detail else "")
+            + "\n点击切换本会话使用的 Agent 工具（自动分流与「仅交给 Agent」都走它）"
+        )
         route = self._prefs.get("route", ROUTE_AUTO)
         composer._route.set_text(ROUTE_CHIP_LABELS.get(route, "自动分流"))
         composer._route.setToolTip(ROUTE_TOOLTIPS.get(route, ROUTE_TOOLTIPS[ROUTE_AUTO]))
         chat_label = self._chat_model_label(self._prefs.get("chat_model", ""))
         composer._model.set_text(chat_label)
-        agent_label = self._agent_model_label(self._prefs.get("agent_model", ""))
-        composer._model.setToolTip(f"对话模型：{chat_label}\nAgent 模型：{agent_label}\n语音合成：MiMo")
+        agent_model_label = self._agent_model_label(self._prefs.get("agent_model", ""))
+        composer._model.setToolTip(
+            f"对话模型：{chat_label}\nAgent：{agent_label} · 模型：{agent_model_label}\n语音合成：MiMo"
+        )
 
     def _emit_prefs_changed(self) -> None:
         self.prefsChanged.emit(dict(self._prefs))
 
     def _apply_pref(self, key: str, value: str) -> None:
         """以代码方式修改某条会话偏好（菜单 / 测试共用），有变化才发信号。"""
-        if key not in ("workspace", "route", "chat_model", "agent_model"):
+        if key not in ("workspace", "route", "agent", "chat_model", "agent_model"):
             return
         val = str(value or "").strip()
-        if key == "route" and val not in ROUTE_MODES:
-            return
+        if key == "route":
+            norm = normalize_route(val)
+            if not norm:
+                return
+            val = norm
+        elif key == "agent":
+            if not val:
+                return
         if self._prefs.get(key) == val:
             return
         self._prefs[key] = val
@@ -556,6 +592,8 @@ class ChatPage(QWidget):
         menu = QMenu(self)
         if kind == "workspace":
             self._build_workspace_menu(menu)
+        elif kind == "agent":
+            self._build_agent_menu(menu)
         elif kind == "route":
             self._build_route_menu(menu)
 
@@ -646,9 +684,54 @@ class ChatPage(QWidget):
         if value and value != current:
             self._apply_pref("workspace", value)
 
+    def _build_agent_menu(self, menu: QMenu) -> None:
+        """Agent 选择菜单：可用（可选中）/ 未安装 / 仅终端交互（置灰说明原因）。"""
+        current = self._prefs.get("agent", "") or DEFAULT_AGENT
+        options = list(self._agent_options)
+        if current and not any(str(o.get("key") or "") == current for o in options):
+            options.insert(0, {"key": current, "label": current, "executable": False, "detail": "当前会话所选"})
+        ready = [o for o in options if o.get("executable")]
+        blocked = [o for o in options if not o.get("executable")]
+        if ready:
+            head = menu.addAction("本会话交给哪个 Agent 执行")
+            head.setEnabled(False)
+            for opt in ready:
+                key = str(opt.get("key") or "")
+                label = str(opt.get("label") or key)
+                act = self._menu_action(menu, label, key == current, key)
+                detail = str(opt.get("detail") or "").strip()
+                if detail:
+                    act.setToolTip(detail)
+        if blocked:
+            if ready:
+                menu.addSeparator()
+            head2 = menu.addAction("以下工具当前不可用")
+            head2.setEnabled(False)
+            for opt in blocked:
+                key = str(opt.get("key") or "")
+                label = str(opt.get("label") or key)
+                detail = str(opt.get("detail") or "").strip()
+                act = self._menu_action(menu, f"{label}  ·  {detail}" if detail else label, False, "")
+                act.setCheckable(False)
+                act.setEnabled(False)
+                act.setToolTip(detail)
+            hint = menu.addAction("无头模板可在 settings.yaml → workbench.cli_profiles 配置")
+            hint.setEnabled(False)
+        chosen = self._exec_chip_menu(menu, self.composer._agent)
+        if chosen is None:
+            return
+        key = str(chosen.data() or "")
+        if key and key != current and any(
+            str(o.get("key") or "") == key and o.get("executable") for o in self._agent_options
+        ):
+            self._apply_pref("agent", key)
+
     def _build_route_menu(self, menu: QMenu) -> None:
         current = self._prefs.get("route", ROUTE_AUTO)
+        agent_label = self._agent_label(self._prefs.get("agent", "") or DEFAULT_AGENT)
         for key, label, desc in ROUTE_MENU:
+            if key == ROUTE_AGENT:
+                label = f"仅交给 Agent（{agent_label}）"
             self._menu_action(menu, f"{label}  ·  {desc}", key == current, key)
         chosen = self._exec_chip_menu(menu, self.composer._route)
         if chosen is None:
@@ -669,9 +752,10 @@ class ChatPage(QWidget):
             text = f"{label}  ·  {hint}" if hint and hint.lower() != label.lower() else label
             self._menu_action(menu, text, val == current_chat, "chat:" + val)
         menu.addSeparator()
-        h2 = menu.addAction("Agent 模型（opencode 执行）")
+        agent_label = self._agent_label(self._prefs.get("agent", "") or DEFAULT_AGENT)
+        h2 = menu.addAction(f"Agent 模型（{agent_label} 执行）")
         h2.setEnabled(False)
-        self._menu_action(menu, "跟随 opencode 默认", current_agent == "", "agent:")
+        self._menu_action(menu, f"跟随 {agent_label} 默认", current_agent == "", "agent:")
         for opt in self._agent_model_options:
             val = str(opt.get("value") or "")
             if not val:
@@ -741,7 +825,8 @@ class ChatPage(QWidget):
         if models:
             self._st["models"] = models
         md = self._st.get("models")
-        tip = "对话模型：DeepSeek · 语音合成：MiMo"
+        agent_label = self._agent_label(self._prefs.get("agent", "") or DEFAULT_AGENT)
+        tip = f"对话模型：DeepSeek · Agent：{agent_label} · 语音合成：MiMo"
         if md:
             tip += f"\n模型服务已配置 {md[1]}"
         self.composer._model.setToolTip(tip)
@@ -927,7 +1012,10 @@ class ChatPage(QWidget):
         route_tag = (getattr(e, "route", "") or "").strip()
         if route_tag not in ROUTE_CAPTIONS:
             route_tag = "auto_agent" if has_tools else "auto_chat"
+        entry_agent = (getattr(e, "agent", "") or "").strip()
         cap_icon, cap_text, cap_tag = ROUTE_CAPTIONS[route_tag]
+        if route_tag in CAPTION_AGENT_TAGS:
+            cap_tag = self._agent_label(entry_agent or DEFAULT_AGENT)
         cap.addWidget(icon_label(cap_icon, 13, T.TEXT_3), 0, Qt.AlignVCenter)
         cap.addWidget(_lab(cap_text, 12, 400, T.SANS, T.TEXT_3), 0, Qt.AlignVCenter)
         cap.addWidget(self._tag(cap_tag), 0, Qt.AlignVCenter)
@@ -950,8 +1038,10 @@ class ChatPage(QWidget):
         meta_row.setSpacing(2)
         parts = []
         session = (e.session_id or "").strip()
-        if has_tools or session:
-            parts.append("opencode")
+        turn_agent = entry_agent or DEFAULT_AGENT
+        turn_agent_label = self._agent_label(turn_agent)
+        if has_tools or session or route_tag in CAPTION_AGENT_TAGS:
+            parts.append(turn_agent_label)
         else:
             parts.append("DeepSeek")
         if session:
@@ -977,9 +1067,14 @@ class ChatPage(QWidget):
         copy_btn.clicked.connect(_copy)
         meta_row.addWidget(copy_btn, 0, Qt.AlignVCenter)
 
-        # 未调用工具的回答 → 提供「交给 Agent 重做」改派入口（走本机 opencode）
+        # 未调用工具的回答 → 提供「交给 Agent 重做」改派入口（走当前会话所选 Agent）
         if not has_tools and e.user.strip():
-            rebtn = self._meta_btn("交给 Agent 重做", "这句话交给本机 opencode 重新处理（需要 opencode 在线）", primary=True)
+            cur_agent_label = self._agent_label(self._prefs.get("agent", "") or DEFAULT_AGENT)
+            rebtn = self._meta_btn(
+                "交给 Agent 重做",
+                f"这句话交给本会话 Agent（{cur_agent_label}）重新处理（需要 {cur_agent_label} 可用）",
+                primary=True,
+            )
             T.style(
                 rebtn,
                 lambda w: (

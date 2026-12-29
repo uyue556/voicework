@@ -433,13 +433,20 @@ class VoiceworkApp:
         cur_agent = str((self._current_prefs or {}).get("agent_model") or "").strip()
         if cur_agent and cur_agent not in {o["value"] for o in agent_models}:
             agent_models.insert(0, {"value": cur_agent, "label": f"{cur_agent}（当前）"})
+        agents: list[dict] = []
         try:
-            mw._chat.set_chat_options(workspaces, chat_models, agent_models, agent_hint)
+            from ..agent.chat_agents import list_chat_agents
+
+            agents = [o.as_dict() for o in list_chat_agents(self._settings)]
+        except Exception:  # noqa: BLE001
+            agents = []
+        try:
+            mw._chat.set_chat_options(workspaces, chat_models, agent_models, agent_hint, agents=agents)
         except Exception:  # noqa: BLE001
             pass
 
     def _sanitize_chat_prefs(self, prefs: dict) -> dict:
-        """自定义对话模型被删除后回退默认模型；其余字段原样保留。"""
+        """自定义对话模型被删除后回退默认模型；所选 Agent 不可用（未安装/无无头模板）时回退 opencode。"""
         out = dict(prefs or {})
         cm = str(out.get("chat_model") or "").strip()
         if cm:
@@ -448,6 +455,15 @@ class VoiceworkApp:
 
                 if find_chat_model(self._settings, cm) is None:
                     out["chat_model"] = ""
+            except Exception:  # noqa: BLE001
+                pass
+        ag = str(out.get("agent") or "").strip()
+        if ag:
+            try:
+                from ..agent.chat_agents import agent_executable
+
+                if not agent_executable(ag, self._settings):
+                    out["agent"] = "opencode"
             except Exception:  # noqa: BLE001
                 pass
         return out
@@ -591,7 +607,7 @@ class VoiceworkApp:
             self._refresh_chat_options()
 
     def _on_reassign_chat_turn(self, thread_id: str, ts: float) -> None:
-        """对话页点击「交给 Agent 重做」：把该轮原样交给本机 opencode 重新执行并回写结果。"""
+        """对话页点击「交给 Agent 重做」：把该轮原样交给该会话所选 Agent 重新执行并回写结果。"""
         from . import dialogs
 
         rt = self._get_runtime()
